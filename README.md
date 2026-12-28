@@ -22,18 +22,18 @@ The Shizuku helper handles display and input only. Audio capture uses normal app
 - Android 10 or newer (minSdk 29), including Android Auto on the phone.
 - Shizuku installed and running (wireless debugging, adb, or root).
 - A car head unit or the Android Auto Desktop Head Unit (DHU).
-- To build: JDK 17, Gradle 8.9, and Android SDK Platform 35 + Build Tools 35.0.0.
+- To build: JDK 17, Gradle 9.6, and Android SDK Platform 37.1 + Build Tools 37.0.0.
 - Android Auto must allow this unknown/development app. Use the usual Android Auto developer
   settings or a test track; this project does not automate that step.
 
 ## Build
 
 This repository does not include the Gradle wrapper JAR. Create the wrapper once with
-Gradle 8.9, or call Gradle directly:
+Gradle 9.6, or call Gradle directly:
 
 ```bash
 cd RoadTrip
-gradle wrapper --gradle-version 8.9
+gradle wrapper --gradle-version 9.6.0
 ./gradlew assembleDebug
 ```
 
@@ -87,8 +87,8 @@ keystore.
 ## Use
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
-2. Tap **Grant Shizuku permission** and approve the Shizuku dialog. Tap **Bind shell helper**
-   if it did not bind automatically. The status panel should show `Shell helper: connected`.
+2. Tap **Grant Shizuku** and approve the Shizuku dialog. Tap **Bind helper** if it did not
+   bind automatically. The status card should show **Shell helper: Connected**.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -115,7 +115,7 @@ keystore.
      **System audio** and supports play, pause, and stop. Android Auto routes the media stream.
    - Tap **Stop audio capture** in the phone app to stop.
 7. Launching another app on the virtual display: while the Android Auto session is active,
-   enter a package name in the phone app and tap **Launch package on virtual display**.
+   enter a package name in the phone app and tap **Launch on virtual display**.
 
 ## Architecture
 
@@ -150,8 +150,19 @@ Key source files:
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/audio/AudioMirrorService.java` — audio capture,
   playback, MediaSession.
-- `app/src/main/java/dev/freebuff/cardisplay/MainActivity.java` — permissions, capture
-  consent, app launch control.
+- `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/HomeScreen.kt` — phone control state and
+  flows: permissions, capture consent, app launch control.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripScreen.kt` — Compose screen layout and
+  status card.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/Sections.kt` — Compose control sections.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripStatus.kt` — status snapshot for the UI.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/Theme.kt` — Material 3 Expressive theme.
+
+The phone-side UI uses Kotlin, Jetpack Compose, and Material 3 Expressive
+(`MaterialExpressiveTheme`, `MotionScheme.expressive()`, `ButtonGroup`, `ToggleButton`,
+`LargeFlexibleTopAppBar`). The Android Auto screen stays on the Car App Library
+`NavigationTemplate`, because the car host draws that UI, not the app.
 
 Display flags follow scrcpy's new-display code: public, presentation, own-content-only,
 supports-touch, destroy-content-on-removal; on Android 13+ also trusted, own display group,
@@ -161,7 +172,8 @@ and device display group. If a flag set is rejected, the helper retries with few
 ## Limits and what is not verified
 
 - The debug APK builds, but it was **not run on a phone, car head unit, or emulator** in the
-  build environment. Runtime behavior is unverified.
+  build environment. Runtime behavior is unverified. The phone UI was not viewed on a device
+  or emulator either.
 - Audio capture is unprivileged `MediaProjection` playback capture, not shell/root
   `REMOTE_SUBMIX`. It captures matching audio from all eligible apps, not only apps on the
   virtual display. DRM-protected audio, calls, and apps that disallow capture stay silent.
