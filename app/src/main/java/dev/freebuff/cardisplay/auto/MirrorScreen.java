@@ -1,0 +1,579 @@
+package dev.freebuff.cardisplay.auto;
+
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+
+import androidx.annotation.NonNull;
+import androidx.car.app.AppManager;
+import androidx.car.app.CarContext;
+import androidx.car.app.Screen;
+import androidx.car.app.SurfaceCallback;
+import androidx.car.app.SurfaceContainer;
+import androidx.car.app.model.Action;
+import androidx.car.app.model.ActionStrip;
+import androidx.car.app.model.Template;
+import androidx.car.app.navigation.model.NavigationTemplate;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleEventObserver;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import dev.freebuff.cardisplay.DisplayCompositor;
+import dev.freebuff.cardisplay.IVirtualDisplayService;
+import dev.freebuff.cardisplay.ShizukuManager;
+
+/**
+ * NavigationTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
+ * The virtual display size follows the visible area reported by the car host.
+ */
+public final class MirrorScreen extends Screen
+        implements SurfaceCallback, ShizukuManager.Listener {
+    private static final String TAG = "MirrorScreen";
+    private static final int DEFAULT_DPI = 160;
+    private static final long RESIZE_DEBOUNCE_MS = 150L;
+    private static final long HOME_LAUNCH_DELAY_MS = 200L;
+    private static final int FLING_DURATION_MS = 200;
+    private static final float FLING_SECONDS = 0.2f;
+
+    private interface HelperCall {
+        boolean run(IVirtualDisplayService service) throws Exception;
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "vd-helper");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private final Rect visibleArea = new Rect();
+    private final Rect stableArea = new Rect();
+
+    private SurfaceContainer container;
+    private Surface aaSurface;
+    private DisplayCompositor compositor;
+    private int displayId = -1;
+    private int displayWidth;
+    private int displayHeight;
+    private int displayDpi = DEFAULT_DPI;
+    private boolean pendingAttach;
+    private boolean destroyed;
+
+    // Touch state lives in virtual-display pixel coordinates.
+    private boolean hasAnchor;
+    private float anchorX;
+    private float anchorY;
+    private boolean dragging;
+    private float dragX;
+    private float dragY;
+    private long lastScaleTime;
+
+    private final Runnable resizeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            applySurfaceLayout();
+        }
+    };
+
+    public MirrorScreen(@NonNull CarContext carContext) {
+        super(carContext);
+        carContext.getCarService(AppManager.class).setSurfaceCallback(this);
+        ShizukuManager.get().init(carContext);
+        ShizukuManager.get().addListener(this);
+        getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                cleanup();
+            }
+        });
+    }
+
+    @NonNull
+    @Override
+    public Template onGetTemplate() {
+        Action homeAction = new Action.Builder()
+                .setTitle("Home")
+                .setOnClickListener(this::launchHomeOnHelper)
+                .build();
+        Action panAction = new Action.Builder(Action.PAN).build();
+        return new NavigationTemplate.Builder()
+                .setActionStrip(new ActionStrip.Builder().addAction(homeAction).build())
+                .setMapActionStrip(new ActionStrip.Builder().addAction(panAction).build())
+                .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
+                .build();
+    }
+
+    @Override
+    public void onHelperStateChanged() {
+        if (destroyed || compositor == null || aaSurface == null) {
+            return;
+        }
+        if (ShizukuManager.get().getService() == null) {
+            // The helper process died. The old display is gone.
+            displayId = -1;
+            pendingAttach = true;
+            dragging = false;
+            return;
+        }
+        if (pendingAttach || displayId < 0) {
+            bindOrAttach(true);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Car surface callbacks
+    // ---------------------------------------------------------------------------------------
+
+    @Override
+    public void onSurfaceAvailable(@NonNull SurfaceContainer surfaceContainer) {
+        if (destroyed) {
+            return;
+        }
+        Surface surface = surfaceContainer.getSurface();
+        if (surface == null) {
+            Log.w(TAG, "onSurfaceAvailable: surface is null");
+            return;
+        }
+        Log.i(TAG, "onSurfaceAvailable: " + surfaceContainer);
+        teardownDisplay(true, true);
+        container = surfaceContainer;
+        aaSurface = surface;
+        int width = Math.max(1, surfaceContainer.getWidth());
+        int height = Math.max(1, surfaceContainer.getHeight());
+        visibleArea.set(0, 0, width, height);
+        stableArea.set(visibleArea);
+        displayDpi = surfaceContainer.getDpi() > 0 ? surfaceContainer.getDpi() : DEFAULT_DPI;
+        displayWidth = width;
+        displayHeight = height;
+        resetTouchState();
+        applySurfaceLayout();
+    }
+
+    @Override
+    public void onVisibleAreaChanged(@NonNull Rect rect) {
+        if (rect.isEmpty()) {
+            Log.w(TAG, "onVisibleAreaChanged: empty rect, ignored");
+            return;
+        }
+        visibleArea.set(rect);
+        Log.d(TAG, "onVisibleAreaChanged: " + rect + " display="
+                + displayWidth + "x" + displayHeight);
+        if (compositor == null || aaSurface == null) {
+            return;
+        }
+        if (rect.width() == displayWidth && rect.height() == displayHeight) {
+            compositor.setViewport(rect);
+            return;
+        }
+        main.removeCallbacks(resizeRunnable);
+        main.postDelayed(resizeRunnable, RESIZE_DEBOUNCE_MS);
+    }
+
+    @Override
+    public void onStableAreaChanged(@NonNull Rect rect) {
+        if (!rect.isEmpty()) {
+            stableArea.set(rect);
+            Log.d(TAG, "onStableAreaChanged: " + rect);
+        }
+    }
+
+    @Override
+    public void onSurfaceDestroyed(@NonNull SurfaceContainer surfaceContainer) {
+        Log.i(TAG, "onSurfaceDestroyed: " + surfaceContainer);
+        if (aaSurface == null) {
+            return;
+        }
+        teardownDisplay(true, true);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Surface / display lifecycle
+    // ---------------------------------------------------------------------------------------
+
+    private void applySurfaceLayout() {
+        if (destroyed || aaSurface == null || container == null) {
+            return;
+        }
+        int targetWidth = Math.max(1, visibleArea.width());
+        int targetHeight = Math.max(1, visibleArea.height());
+        int targetDpi = displayDpi > 0 ? displayDpi : DEFAULT_DPI;
+
+        if (compositor == null) {
+            ensureCompositor(targetWidth, targetHeight, targetDpi);
+            if (compositor == null) {
+                return;
+            }
+            bindOrAttach(true);
+            return;
+        }
+
+        if (displayId < 0) {
+            bindOrAttach(true);
+            return;
+        }
+
+        if (targetWidth == displayWidth && targetHeight == displayHeight) {
+            compositor.setViewport(visibleArea);
+            return;
+        }
+
+        IVirtualDisplayService service = ShizukuManager.get().getService();
+        if (service == null) {
+            recreateCompositor(targetWidth, targetHeight, targetDpi);
+            return;
+        }
+
+        DisplayCompositor next;
+        try {
+            next = new DisplayCompositor(aaSurface, container.getWidth(), container.getHeight(),
+                    targetWidth, targetHeight, visibleArea);
+        } catch (Throwable t) {
+            Log.e(TAG, "Could not create resized compositor", t);
+            return;
+        }
+
+        int id;
+        try {
+            id = service.updateSurface(next.getInputSurface(),
+                    targetWidth, targetHeight, targetDpi);
+        } catch (Throwable t) {
+            Log.e(TAG, "updateSurface failed", t);
+            id = -1;
+        }
+        if (id < 0) {
+            next.release();
+            Log.e(TAG, "Resize failed; keeping old display");
+            return;
+        }
+
+        DisplayCompositor old = compositor;
+        compositor = next;
+        displayWidth = targetWidth;
+        displayHeight = targetHeight;
+        displayDpi = targetDpi;
+        dragging = false;
+        if (old != null) {
+            old.release();
+        }
+        Log.i(TAG, "Resized display " + displayId + " to "
+                + targetWidth + "x" + targetHeight + "@" + targetDpi);
+    }
+
+    private void ensureCompositor(int width, int height, int dpi) {
+        if (compositor != null || aaSurface == null || container == null) {
+            return;
+        }
+        try {
+            compositor = new DisplayCompositor(aaSurface, container.getWidth(),
+                    container.getHeight(), width, height, visibleArea);
+            displayWidth = width;
+            displayHeight = height;
+            displayDpi = dpi;
+        } catch (Throwable t) {
+            compositor = null;
+            Log.e(TAG, "Could not create compositor", t);
+        }
+    }
+
+    private void recreateCompositor(int width, int height, int dpi) {
+        if (aaSurface == null || container == null) {
+            return;
+        }
+        DisplayCompositor next;
+        try {
+            next = new DisplayCompositor(aaSurface, container.getWidth(), container.getHeight(),
+                    width, height, visibleArea);
+        } catch (Throwable t) {
+            Log.e(TAG, "Could not rebuild compositor", t);
+            return;
+        }
+        DisplayCompositor old = compositor;
+        compositor = next;
+        displayWidth = width;
+        displayHeight = height;
+        displayDpi = dpi;
+        dragging = false;
+        pendingAttach = true;
+        if (old != null) {
+            old.release();
+        }
+        ShizukuManager.get().init(getCarContext());
+        ShizukuManager.get().bind(getCarContext());
+        Log.i(TAG, "Rebuilt compositor for " + width + "x" + height + ", waiting for helper");
+    }
+
+    private void bindOrAttach(boolean launchHome) {
+        if (compositor == null || aaSurface == null) {
+            return;
+        }
+        IVirtualDisplayService service = ShizukuManager.get().getService();
+        if (service == null) {
+            pendingAttach = true;
+            ShizukuManager.get().init(getCarContext());
+            ShizukuManager.get().bind(getCarContext());
+            Log.i(TAG, "Waiting for Shizuku helper");
+            return;
+        }
+        boolean wasNew = displayId < 0;
+        int id;
+        try {
+            if (wasNew) {
+                id = service.createDisplay(compositor.getInputSurface(),
+                        displayWidth, displayHeight, displayDpi);
+            } else {
+                id = service.updateSurface(compositor.getInputSurface(),
+                        displayWidth, displayHeight, displayDpi);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Helper display call failed", t);
+            id = -1;
+        }
+        if (id < 0) {
+            Log.e(TAG, "Helper could not attach the display");
+            return;
+        }
+        displayId = id;
+        pendingAttach = false;
+        Log.i(TAG, (wasNew ? "Created" : "Updated") + " display " + id + " "
+                + displayWidth + "x" + displayHeight + "@" + displayDpi);
+        if (wasNew && launchHome) {
+            main.postDelayed(this::launchHomeOnHelper, HOME_LAUNCH_DELAY_MS);
+        }
+    }
+
+    private void teardownDisplay(boolean releaseDisplay, boolean releaseOutputSurface) {
+        main.removeCallbacks(resizeRunnable);
+        DisplayCompositor oldCompositor = compositor;
+        compositor = null;
+        if (oldCompositor != null) {
+            oldCompositor.release();
+        }
+        if (releaseDisplay) {
+            IVirtualDisplayService service = ShizukuManager.get().getService();
+            if (service != null) {
+                try {
+                    service.releaseDisplay();
+                } catch (Throwable t) {
+                    Log.w(TAG, "releaseDisplay failed", t);
+                }
+            }
+        }
+        Surface oldSurface = aaSurface;
+        aaSurface = null;
+        if (releaseOutputSurface && oldSurface != null) {
+            try {
+                oldSurface.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        container = null;
+        displayId = -1;
+        pendingAttach = false;
+        displayWidth = 0;
+        displayHeight = 0;
+        resetTouchState();
+    }
+
+    private void cleanup() {
+        if (destroyed) {
+            return;
+        }
+        destroyed = true;
+        teardownDisplay(true, true);
+        ShizukuManager.get().removeListener(this);
+        io.shutdownNow();
+    }
+
+    private void launchHomeOnHelper() {
+        if (destroyed || displayId < 0) {
+            return;
+        }
+        runHelper("launchHome", service -> {
+            String result = service.launchHome();
+            Log.i(TAG, "launchHome: " + result);
+            return !result.startsWith("ERROR");
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Touch forwarding
+    // ---------------------------------------------------------------------------------------
+
+    @Override
+    public void onClick(float x, float y) {
+        if (!isInsideVisible(x, y) || displayWidth <= 0) {
+            return;
+        }
+        if (!ShizukuManager.get().isBound()) {
+            return;
+        }
+        final float mappedX = mapX(x);
+        final float mappedY = mapY(y);
+        anchorX = mappedX;
+        anchorY = mappedY;
+        hasAnchor = true;
+        dragging = false;
+        runHelper("tap", service -> service.tap(mappedX, mappedY));
+    }
+
+    @Override
+    public void onScroll(float distanceX, float distanceY) {
+        if (distanceX == 0f && distanceY == 0f) {
+            endDrag();
+            return;
+        }
+        if (displayWidth <= 0 || visibleArea.isEmpty() || !ShizukuManager.get().isBound()) {
+            return;
+        }
+        float scaleX = displayWidth / (float) Math.max(1, visibleArea.width());
+        float scaleY = displayHeight / (float) Math.max(1, visibleArea.height());
+        // SurfaceCallback distances have the GestureDetector sign:
+        // positive distanceX means the content moved left, so the pointer moves -distanceX.
+        final float deltaX = -distanceX * scaleX;
+        final float deltaY = -distanceY * scaleY;
+
+        if (!dragging) {
+            dragging = true;
+            dragX = hasAnchor ? anchorX : displayWidth / 2f;
+            dragY = hasAnchor ? anchorY : displayHeight / 2f;
+            final float startX = dragX;
+            final float startY = dragY;
+            runHelper("touchDown", service -> service.touchDown(startX, startY));
+        }
+        dragX = clamp(dragX + deltaX, 0f, displayWidth - 1f);
+        dragY = clamp(dragY + deltaY, 0f, displayHeight - 1f);
+        final float moveX = dragX;
+        final float moveY = dragY;
+        runHelper("touchMove", service -> service.touchMove(moveX, moveY));
+    }
+
+    @Override
+    public void onFling(float velocityX, float velocityY) {
+        if (displayWidth <= 0 || visibleArea.isEmpty() || !ShizukuManager.get().isBound()) {
+            return;
+        }
+        float scaleX = displayWidth / (float) Math.max(1, visibleArea.width());
+        float scaleY = displayHeight / (float) Math.max(1, visibleArea.height());
+        final float vx = velocityX * scaleX;
+        final float vy = velocityY * scaleY;
+        if (Math.abs(vx) + Math.abs(vy) < 50f) {
+            return;
+        }
+        boolean wasDragging = dragging;
+        final float startX = wasDragging ? dragX
+                : (hasAnchor ? anchorX : displayWidth / 2f);
+        final float startY = wasDragging ? dragY
+                : (hasAnchor ? anchorY : displayHeight / 2f);
+        final float endX = clamp(startX + vx * FLING_SECONDS, 0f, displayWidth - 1f);
+        final float endY = clamp(startY + vy * FLING_SECONDS, 0f, displayHeight - 1f);
+        dragging = false;
+        anchorX = endX;
+        anchorY = endY;
+        hasAnchor = true;
+        runHelper("swipe", service -> service.swipe(startX, startY, endX, endY,
+                FLING_DURATION_MS));
+    }
+
+    @Override
+    public void onScale(float focusX, float focusY, float scaleFactor) {
+        long now = SystemClock.uptimeMillis();
+        boolean separated = now - lastScaleTime > 300L;
+        lastScaleTime = now;
+        if (displayWidth <= 0 || visibleArea.isEmpty() || !ShizukuManager.get().isBound()) {
+            return;
+        }
+        boolean validFocus = focusX >= 0f && focusY >= 0f;
+
+        // Some hosts report a host-side double tap as one scale event with factor 2.0.
+        if (separated && Math.abs(scaleFactor - 2.0f) < 0.001f
+                && validFocus && isInsideVisible(focusX, focusY)) {
+            final float x = mapX(focusX);
+            final float y = mapY(focusY);
+            anchorX = x;
+            anchorY = y;
+            hasAnchor = true;
+            dragging = false;
+            runHelper("doubleTap-1", service -> service.tap(x, y));
+            runHelper("doubleTap-2", service -> service.tap(x, y));
+            return;
+        }
+
+        if (scaleFactor <= 0f || Float.isNaN(scaleFactor)) {
+            return;
+        }
+        final float mappedX = validFocus ? mapX(focusX) : displayWidth / 2f;
+        final float mappedY = validFocus ? mapY(focusY) : displayHeight / 2f;
+        dragging = false;
+        runHelper("scale", service -> service.scale(mappedX, mappedY, scaleFactor));
+    }
+
+    private void endDrag() {
+        if (!dragging) {
+            return;
+        }
+        dragging = false;
+        final float x = dragX;
+        final float y = dragY;
+        runHelper("touchUp", service -> service.touchUp(x, y));
+    }
+
+    private void runHelper(String label, HelperCall call) {
+        try {
+            io.execute(() -> {
+                IVirtualDisplayService service = ShizukuManager.get().getService();
+                if (service == null) {
+                    return;
+                }
+                try {
+                    boolean ok = call.run(service);
+                    if (!ok) {
+                        Log.w(TAG, label + " returned false");
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, label + " failed", t);
+                }
+            });
+        } catch (Throwable t) {
+            Log.d(TAG, "Helper task rejected after shutdown: " + label);
+        }
+    }
+
+    private void resetTouchState() {
+        hasAnchor = false;
+        anchorX = 0f;
+        anchorY = 0f;
+        dragging = false;
+        dragX = 0f;
+        dragY = 0f;
+        lastScaleTime = 0L;
+    }
+
+    private boolean isInsideVisible(float surfaceX, float surfaceY) {
+        return !visibleArea.isEmpty()
+                && surfaceX >= visibleArea.left && surfaceX <= visibleArea.right
+                && surfaceY >= visibleArea.top && surfaceY <= visibleArea.bottom;
+    }
+
+    private float mapX(float surfaceX) {
+        float scale = displayWidth / (float) Math.max(1, visibleArea.width());
+        return clamp((surfaceX - visibleArea.left) * scale, 0f,
+                Math.max(0f, displayWidth - 1f));
+    }
+
+    private float mapY(float surfaceY) {
+        float scale = displayHeight / (float) Math.max(1, visibleArea.height());
+        return clamp((surfaceY - visibleArea.top) * scale, 0f,
+                Math.max(0f, displayHeight - 1f));
+    }
+
+    private static float clamp(float value, float min, float max) {
+        if (max < min) {
+            return min;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+}
