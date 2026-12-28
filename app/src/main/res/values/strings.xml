@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Road Trip</string>
+    <string name="app_name">RoadTrip</string>
     <string name="audio_channel_name">System audio mirror</string>
     <string name="audio_channel_description">Playback of captured system audio</string>
 </resources>
