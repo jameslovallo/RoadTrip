@@ -1,0 +1,396 @@
+package dev.freebuff.cardisplay;
+
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Renders the virtual display's output into the Android Auto surface.
+ *
+ * The virtual display writes into our SurfaceTexture (input surface). This compositor
+ * draws that texture into the visible-area rectangle of the AA surface, so the picture is
+ * never stretched by system bars or overlays.
+ */
+public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableListener {
+    private static final String TAG = "DisplayCompositor";
+
+    private static final String VERTEX_SHADER =
+            "attribute vec4 aPosition;\n"
+                    + "attribute vec2 aTexCoord;\n"
+                    + "uniform mat4 uTexMatrix;\n"
+                    + "varying vec2 vTexCoord;\n"
+                    + "void main() {\n"
+                    + "    gl_Position = aPosition;\n"
+                    + "    vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;\n"
+                    + "}\n";
+
+    private static final String FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float;\n"
+                    + "varying vec2 vTexCoord;\n"
+                    + "uniform samplerExternalOES sTexture;\n"
+                    + "void main() {\n"
+                    + "    gl_FragColor = texture2D(sTexture, vTexCoord);\n"
+                    + "}\n";
+
+    private final Surface outputSurface;
+    private final int outputWidth;
+    private final int outputHeight;
+    private final int inputWidth;
+    private final int inputHeight;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Object lock = new Object();
+    private final CountDownLatch ready = new CountDownLatch(1);
+    private final Rect viewport = new Rect();
+
+    private SurfaceTexture surfaceTexture;
+    private Surface inputSurface;
+    private Thread renderThread;
+    private boolean running = true;
+    private boolean released;
+    private boolean frameAvailable;
+    private boolean viewportDirty = true;
+    private volatile String initError;
+
+    public DisplayCompositor(Surface outputSurface, int outputWidth, int outputHeight,
+            int inputWidth, int inputHeight, Rect viewport) {
+        this.outputSurface = outputSurface;
+        this.outputWidth = Math.max(1, outputWidth);
+        this.outputHeight = Math.max(1, outputHeight);
+        this.inputWidth = Math.max(1, inputWidth);
+        this.inputHeight = Math.max(1, inputHeight);
+        setViewport(viewport);
+        renderThread = new Thread(this::renderLoop, "DisplayCompositor");
+        renderThread.start();
+        try {
+            if (!ready.await(3, TimeUnit.SECONDS)) {
+                initError = "timed out waiting for EGL setup";
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            initError = "interrupted waiting for EGL setup";
+        }
+        if (initError != null || surfaceTexture == null || inputSurface == null) {
+            String error = initError != null ? initError : "EGL setup produced no surface";
+            release();
+            throw new IllegalStateException(error);
+        }
+    }
+
+    public Surface getInputSurface() {
+        return inputSurface;
+    }
+
+    public void setViewport(Rect rect) {
+        Rect copy = new Rect(rect);
+        if (!copy.intersect(0, 0, outputWidth, outputHeight)) {
+            copy.setEmpty();
+        }
+        synchronized (lock) {
+            viewport.set(copy);
+            viewportDirty = true;
+            lock.notifyAll();
+        }
+    }
+
+    @Override
+    public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+        synchronized (lock) {
+            frameAvailable = true;
+            lock.notifyAll();
+        }
+    }
+
+    public void release() {
+        synchronized (lock) {
+            if (released) {
+                return;
+            }
+            released = true;
+            running = false;
+            lock.notifyAll();
+        }
+        if (renderThread != null && renderThread != Thread.currentThread()) {
+            try {
+                renderThread.join(2000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void renderLoop() {
+        EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
+        EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+        EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
+        SurfaceTexture texture = null;
+        Surface textureSurface = null;
+        int program = 0;
+        int textureId = 0;
+        boolean readyCounted = false;
+        try {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+                throw new IllegalStateException("eglGetDisplay failed");
+            }
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+                throw new IllegalStateException("eglInitialize failed");
+            }
+
+            int[] configAttribs = {
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] numConfigs = new int[1];
+            if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1,
+                     numConfigs, 0) || numConfigs[0] <= 0) {
+                throw new IllegalStateException("eglChooseConfig failed");
+            }
+            EGLConfig config = configs[0];
+
+            int[] contextAttribs = {
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                    EGL14.EGL_NONE
+            };
+            eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT,
+                    contextAttribs, 0);
+            if (eglContext == EGL14.EGL_NO_CONTEXT) {
+                throw new IllegalStateException("eglCreateContext failed");
+            }
+
+            int[] surfaceAttribs = {EGL14.EGL_NONE};
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, outputSurface,
+                    surfaceAttribs, 0);
+            if (eglSurface == EGL14.EGL_NO_SURFACE) {
+                throw new IllegalStateException("eglCreateWindowSurface failed");
+            }
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                throw new IllegalStateException("eglMakeCurrent failed");
+            }
+
+            int vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
+            int fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+            program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, vertexShader);
+            GLES20.glAttachShader(program, fragmentShader);
+            GLES20.glLinkProgram(program);
+            int[] linked = new int[1];
+            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
+            if (linked[0] == 0) {
+                throw new IllegalStateException("Program link failed: "
+                        + GLES20.glGetProgramInfoLog(program));
+            }
+            GLES20.glDeleteShader(vertexShader);
+            GLES20.glDeleteShader(fragmentShader);
+
+            int positionLocation = GLES20.glGetAttribLocation(program, "aPosition");
+            int texCoordLocation = GLES20.glGetAttribLocation(program, "aTexCoord");
+            int texMatrixLocation = GLES20.glGetUniformLocation(program, "uTexMatrix");
+            int textureLocation = GLES20.glGetUniformLocation(program, "sTexture");
+
+            int[] textures = new int[1];
+            GLES20.glGenTextures(1, textures, 0);
+            textureId = textures[0];
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            texture = new SurfaceTexture(textureId);
+            texture.setDefaultBufferSize(inputWidth, inputHeight);
+            texture.setOnFrameAvailableListener(this, mainHandler);
+            textureSurface = new Surface(texture);
+
+            FloatBuffer positions = floatBuffer(new float[] {
+                    -1f, -1f,
+                    1f, -1f,
+                    -1f, 1f,
+                    1f, 1f
+            });
+            FloatBuffer texCoords = floatBuffer(new float[] {
+                    0f, 0f,
+                    1f, 0f,
+                    0f, 1f,
+                    1f, 1f
+            });
+
+            synchronized (lock) {
+                surfaceTexture = texture;
+                inputSurface = textureSurface;
+            }
+            ready.countDown();
+            readyCounted = true;
+
+            float[] texMatrix = new float[16];
+            boolean haveFrame = false;
+
+            GLES20.glDisable(GLES20.GL_BLEND);
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDisable(GLES20.GL_CULL_FACE);
+            GLES20.glViewport(0, 0, outputWidth, outputHeight);
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+
+            while (true) {
+                boolean newFrame;
+                boolean redraw;
+                Rect drawRect;
+                synchronized (lock) {
+                    while (running && !frameAvailable && !viewportDirty) {
+                        lock.wait(500L);
+                    }
+                    if (!running) {
+                        break;
+                    }
+                    newFrame = frameAvailable;
+                    redraw = newFrame || viewportDirty;
+                    frameAvailable = false;
+                    viewportDirty = false;
+                    drawRect = new Rect(viewport);
+                }
+                if (!redraw) {
+                    continue;
+                }
+
+                GLES20.glViewport(0, 0, outputWidth, outputHeight);
+                GLES20.glClearColor(0f, 0f, 0f, 1f);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+                if (newFrame) {
+                    texture.updateTexImage();
+                    texture.getTransformMatrix(texMatrix);
+                    haveFrame = true;
+                }
+
+                if (haveFrame && !drawRect.isEmpty()) {
+                    // GL viewport origin is bottom-left; Rect uses top-left coordinates.
+                    int vx = drawRect.left;
+                    int vy = outputHeight - drawRect.bottom;
+                    GLES20.glViewport(vx, vy, drawRect.width(), drawRect.height());
+                    GLES20.glUseProgram(program);
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
+                    GLES20.glUniform1i(textureLocation, 0);
+                    GLES20.glUniformMatrix4fv(texMatrixLocation, 1, false, texMatrix, 0);
+
+                    positions.position(0);
+                    GLES20.glEnableVertexAttribArray(positionLocation);
+                    GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT,
+                            false, 0, positions);
+                    texCoords.position(0);
+                    GLES20.glEnableVertexAttribArray(texCoordLocation);
+                    GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT,
+                            false, 0, texCoords);
+
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                    GLES20.glDisableVertexAttribArray(positionLocation);
+                    GLES20.glDisableVertexAttribArray(texCoordLocation);
+                    GLES20.glUseProgram(0);
+                }
+
+                if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+                    Log.w(TAG, "eglSwapBuffers failed: 0x"
+                            + Integer.toHexString(EGL14.eglGetError()));
+                }
+            }
+        } catch (Throwable t) {
+            initError = String.valueOf(t);
+            Log.e(TAG, "Render thread stopped", t);
+        } finally {
+            if (!readyCounted) {
+                ready.countDown();
+            }
+            synchronized (lock) {
+                running = false;
+            }
+            try {
+                if (program != 0) {
+                    GLES20.glDeleteProgram(program);
+                }
+                if (textureId != 0) {
+                    GLES20.glDeleteTextures(1, new int[] {textureId}, 0);
+                }
+                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroySurface(eglDisplay, eglSurface);
+                    }
+                    if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                        EGL14.eglDestroyContext(eglDisplay, eglContext);
+                    }
+                    EGL14.eglTerminate(eglDisplay);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "EGL cleanup failed", t);
+            }
+            if (texture != null) {
+                try {
+                    texture.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (textureSurface != null) {
+                try {
+                    textureSurface.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            synchronized (lock) {
+                surfaceTexture = null;
+                inputSurface = null;
+            }
+        }
+    }
+
+    private static int compileShader(int type, String source) {
+        int shader = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(shader, source);
+        GLES20.glCompileShader(shader);
+        int[] compiled = new int[1];
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0);
+        if (compiled[0] == 0) {
+            String log = GLES20.glGetShaderInfoLog(shader);
+            GLES20.glDeleteShader(shader);
+            throw new IllegalStateException("Shader compile failed: " + log);
+        }
+        return shader;
+    }
+
+    private static FloatBuffer floatBuffer(float[] values) {
+        FloatBuffer buffer = ByteBuffer.allocateDirect(values.length * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer();
+        buffer.put(values);
+        buffer.position(0);
+        return buffer;
+    }
+}
