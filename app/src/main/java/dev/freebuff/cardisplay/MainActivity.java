@@ -95,7 +95,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
-        title.setText("Road Trip");
+        title.setText("RoadTrip");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         title.setTextColor(0xFF111111);
         root.addView(title);
