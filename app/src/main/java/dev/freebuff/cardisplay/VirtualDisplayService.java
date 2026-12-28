@@ -1,0 +1,442 @@
+package dev.freebuff.cardisplay;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+
+import androidx.annotation.Keep;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Shizuku user service running as UID 2000 (shell).
+ * It creates a trusted public virtual display, launches apps on it and injects touch.
+ */
+@Keep
+public class VirtualDisplayService extends IVirtualDisplayService.Stub {
+    private static final String TAG = "VdUserService";
+
+    // VirtualDisplay hidden flags, matching scrcpy's NewDisplayCapture.
+    private static final int FLAG_PUBLIC = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC;
+    private static final int FLAG_PRESENTATION = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
+    private static final int FLAG_OWN_CONTENT_ONLY =
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+    private static final int FLAG_SUPPORTS_TOUCH = 1 << 6;
+    // FLAG_ROTATES_WITH_CONTENT (1 << 7) is intentionally not set: the car display
+    // orientation stays fixed, and portrait-only apps are letterboxed instead.
+    private static final int FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
+    private static final int FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 << 9;
+    private static final int FLAG_TRUSTED = 1 << 10;
+    private static final int FLAG_OWN_DISPLAY_GROUP = 1 << 11;
+    private static final int FLAG_ALWAYS_UNLOCKED = 1 << 12;
+    private static final int FLAG_TOUCH_FEEDBACK_DISABLED = 1 << 13;
+    private static final int FLAG_OWN_FOCUS = 1 << 14;
+    private static final int FLAG_DEVICE_DISPLAY_GROUP = 1 << 15;
+
+    private static final String DISPLAY_NAME = "VdAuto";
+    private static final Pattern PACKAGE_NAME =
+            Pattern.compile("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+");
+
+    private final Object lock = new Object();
+    private final InputInjector inputInjector;
+    private final HandlerThread timerThread;
+
+    private Context appContext;
+    private Context shellContext;
+    private DisplayManager displayManager;
+    private VirtualDisplay virtualDisplay;
+    private int displayId = -1;
+    private int width = 1;
+    private int height = 1;
+    private int dpi = 160;
+
+    @Keep
+    public VirtualDisplayService(Context context) {
+        this.appContext = context;
+        this.timerThread = new HandlerThread("vd-inject-timer");
+        this.timerThread.start();
+        Handler timerHandler = new Handler(timerThread.getLooper());
+        this.inputInjector = new InputInjector(timerHandler);
+        try {
+            ensureInitialized();
+        } catch (Throwable t) {
+            Log.w(TAG, "Initialization deferred", t);
+        }
+    }
+
+    @Keep
+    public VirtualDisplayService() {
+        this(null);
+    }
+
+    private void ensureInitialized() throws Exception {
+        if (displayManager != null) {
+            return;
+        }
+        Context base = createSystemContext(appContext);
+        if (base == null) {
+            throw new IllegalStateException("No context for the shell display manager");
+        }
+        shellContext = new ShellContext(base);
+        Constructor<DisplayManager> constructor =
+                DisplayManager.class.getDeclaredConstructor(Context.class);
+        constructor.setAccessible(true);
+        displayManager = constructor.newInstance(shellContext);
+    }
+
+    private static Context createSystemContext(Context fallback) {
+        try {
+            Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+            Object thread;
+            try {
+                thread = activityThreadClass.getMethod("currentActivityThread").invoke(null);
+            } catch (Throwable ignored) {
+                thread = null;
+            }
+            if (thread == null) {
+                thread = activityThreadClass.getMethod("systemMain").invoke(null);
+            }
+            Object context = activityThreadClass.getMethod("getSystemContext").invoke(thread);
+            if (context instanceof Context) {
+                return (Context) context;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not get system context", t);
+        }
+        return fallback;
+    }
+
+    private int buildFlags() {
+        int flags = FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
+                | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            flags |= FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS | FLAG_TRUSTED
+                    | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED
+                    | FLAG_TOUCH_FEEDBACK_DISABLED;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                flags |= FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP;
+            }
+        }
+        return flags;
+    }
+
+    @Override
+    public int createDisplay(Surface surface, int w, int h, int densityDpi) {
+        synchronized (lock) {
+            if (surface == null) {
+                return -1;
+            }
+            try {
+                ensureInitialized();
+                releaseDisplayLocked();
+                width = Math.max(1, w);
+                height = Math.max(1, h);
+                dpi = densityDpi > 0 ? densityDpi : 160;
+
+                List<Integer> attempts = new ArrayList<>();
+                int full = buildFlags();
+                attempts.add(full);
+                if ((full & FLAG_TRUSTED) != 0) {
+                    attempts.add(full & ~FLAG_TRUSTED);
+                    attempts.add(full & ~(FLAG_TRUSTED | FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP
+                            | FLAG_OWN_DISPLAY_GROUP | FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS));
+                }
+                attempts.add(FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
+                        | FLAG_SUPPORTS_TOUCH);
+
+                VirtualDisplay created = null;
+                for (int flags : attempts) {
+                    try {
+                        created = displayManager.createVirtualDisplay(
+                                DISPLAY_NAME, width, height, dpi, surface, flags);
+                        if (created != null) {
+                            Log.i(TAG, "Display flags accepted: 0x" + Integer.toHexString(flags));
+                            break;
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Display flags rejected: 0x" + Integer.toHexString(flags), t);
+                    }
+                }
+                if (created == null) {
+                    Log.e(TAG, "createVirtualDisplay returned null");
+                    return -1;
+                }
+
+                virtualDisplay = created;
+                displayId = created.getDisplay().getDisplayId();
+                inputInjector.setDisplay(displayId, width, height);
+                applyImePolicy(displayId);
+                Log.i(TAG, "Created virtual display " + displayId + " "
+                        + width + "x" + height + "@" + dpi);
+                return displayId;
+            } catch (Throwable t) {
+                Log.e(TAG, "createDisplay failed", t);
+                return -1;
+            }
+        }
+    }
+
+    @Override
+    public int updateSurface(Surface surface, int w, int h, int densityDpi) {
+        synchronized (lock) {
+            if (surface == null || virtualDisplay == null || displayId < 0) {
+                return -1;
+            }
+            try {
+                int newWidth = Math.max(1, w);
+                int newHeight = Math.max(1, h);
+                int newDpi = densityDpi > 0 ? densityDpi : dpi;
+                virtualDisplay.resize(newWidth, newHeight, newDpi);
+                virtualDisplay.setSurface(surface);
+                width = newWidth;
+                height = newHeight;
+                dpi = newDpi;
+                inputInjector.setDisplay(displayId, width, height);
+                Log.i(TAG, "Resized display " + displayId + " to "
+                        + width + "x" + height + "@" + dpi);
+                return displayId;
+            } catch (Throwable t) {
+                Log.e(TAG, "updateSurface failed", t);
+                return -1;
+            }
+        }
+    }
+
+    @Override
+    public void releaseDisplay() {
+        synchronized (lock) {
+            releaseDisplayLocked();
+        }
+    }
+
+    private void releaseDisplayLocked() {
+        inputInjector.clearDisplay();
+        if (virtualDisplay != null) {
+            try {
+                virtualDisplay.setSurface(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                virtualDisplay.release();
+            } catch (Throwable t) {
+                Log.w(TAG, "release failed", t);
+            }
+            virtualDisplay = null;
+        }
+        displayId = -1;
+    }
+
+    @Override
+    public String launchHome() {
+        int id = currentDisplayId();
+        if (id < 0) {
+            return "ERROR: no virtual display";
+        }
+        String home = runAmStart(id,
+                "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.HOME",
+                "--activity-multiple-task");
+        if (isAmError(home)) {
+            Log.w(TAG, "HOME launch failed: " + home);
+            String fallback = launchApp("com.android.settings");
+            return "HOME failed: " + home.trim() + "\nFallback Settings: " + fallback;
+        }
+        Log.i(TAG, "HOME launch: " + home);
+        return home.trim();
+    }
+
+    @Override
+    public String launchApp(String packageName) {
+        int id = currentDisplayId();
+        if (id < 0) {
+            return "ERROR: no virtual display";
+        }
+        if (packageName == null || !PACKAGE_NAME.matcher(packageName).matches()) {
+            return "ERROR: invalid package name";
+        }
+        try {
+            ensureInitialized();
+            String component = resolveLauncherComponent(packageName);
+            if (component == null) {
+                return "ERROR: no launcher activity for " + packageName;
+            }
+            String output = runAmStart(id, "-n", component);
+            Log.i(TAG, "launchApp " + component + ": " + output);
+            return output.trim();
+        } catch (Throwable t) {
+            Log.e(TAG, "launchApp failed", t);
+            return "ERROR: " + t;
+        }
+    }
+
+    private String resolveLauncherComponent(String packageName) {
+        try {
+            PackageManager pm = shellContext.getPackageManager();
+            Intent intent = pm.getLaunchIntentForPackage(packageName);
+            if (intent != null && intent.getComponent() != null) {
+                return intent.getComponent().flattenToShortString();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "PackageManager launch lookup failed", t);
+        }
+        String output = runCommand("/system/bin/cmd", "package", "resolve-activity",
+                "--brief", "--user", "current", "-c", "android.intent.category.LAUNCHER",
+                packageName);
+        if (output != null) {
+            String[] lines = output.split("\n");
+            for (int i = lines.length - 1; i >= 0; i--) {
+                String line = lines[i].trim();
+                if (line.contains("/") && !line.startsWith("priority=")
+                        && !line.startsWith("packageName=")) {
+                    return line;
+                }
+            }
+        }
+        return null;
+    }
+
+    private String runAmStart(int id, String... intentArgs) {
+        List<String> args = new ArrayList<>();
+        args.add("/system/bin/am");
+        args.add("start");
+        args.add("--user");
+        args.add("current");
+        args.add("--display");
+        args.add(String.valueOf(id));
+        args.add("--windowingMode");
+        args.add("1");
+        for (String arg : intentArgs) {
+            args.add(arg);
+        }
+        String output = runCommand(args.toArray(new String[0]));
+        if (output != null && output.contains("Unknown option")) {
+            // Older am builds may not accept --windowingMode.
+            args = new ArrayList<>();
+            args.add("/system/bin/am");
+            args.add("start");
+            args.add("--user");
+            args.add("current");
+            args.add("--display");
+            args.add(String.valueOf(id));
+            for (String arg : intentArgs) {
+                args.add(arg);
+            }
+            output = runCommand(args.toArray(new String[0]));
+        }
+        return output != null ? output : "ERROR: am produced no output";
+    }
+
+    private static boolean isAmError(String output) {
+        if (output == null) {
+            return true;
+        }
+        return output.contains("Error") || output.contains("Exception")
+                || output.contains("does not exist") || output.contains("Permission Denial");
+    }
+
+    private static String runCommand(String... command) {
+        Process process = null;
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append('\n');
+                }
+            }
+            int exit = process.waitFor();
+            if (exit != 0 && output.length() == 0) {
+                output.append("ERROR: exit ").append(exit);
+            }
+            return output.toString();
+        } catch (Throwable t) {
+            return "ERROR: " + t;
+        } finally {
+            if (process != null) {
+                process.destroy();
+            }
+        }
+    }
+
+    private int currentDisplayId() {
+        synchronized (lock) {
+            return displayId;
+        }
+    }
+
+    private void applyImePolicy(int id) {
+        try {
+            Class<?> windowManagerGlobal = Class.forName("android.view.WindowManagerGlobal");
+            Method getService = windowManagerGlobal.getDeclaredMethod(
+                    "getWindowManagerService");
+            getService.setAccessible(true);
+            Object windowManager = getService.invoke(null);
+            Class<?> iWindowManager = Class.forName("android.view.IWindowManager");
+            Method setPolicy = iWindowManager.getMethod(
+                    "setDisplayImePolicy", int.class, int.class);
+            setPolicy.invoke(windowManager, id, 0);
+            Log.d(TAG, "Set local IME policy for display " + id);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not set IME policy: " + t);
+        }
+    }
+
+    @Override
+    public boolean touchDown(float x, float y) {
+        return inputInjector.touchDown(x, y);
+    }
+
+    @Override
+    public boolean touchMove(float x, float y) {
+        return inputInjector.touchMove(x, y);
+    }
+
+    @Override
+    public boolean touchUp(float x, float y) {
+        return inputInjector.touchUp(x, y);
+    }
+
+    @Override
+    public boolean tap(float x, float y) {
+        return inputInjector.tap(x, y);
+    }
+
+    @Override
+    public boolean swipe(float x1, float y1, float x2, float y2, int durationMs) {
+        return inputInjector.swipe(x1, y1, x2, y2, durationMs);
+    }
+
+    @Override
+    public boolean scale(float focusX, float focusY, float scaleFactor) {
+        return inputInjector.scale(focusX, focusY, scaleFactor);
+    }
+
+    @Override
+    public void destroy() {
+        synchronized (lock) {
+            releaseDisplayLocked();
+        }
+        inputInjector.close();
+        timerThread.quitSafely();
+        SystemClock.sleep(50L);
+        System.exit(0);
+    }
+}
