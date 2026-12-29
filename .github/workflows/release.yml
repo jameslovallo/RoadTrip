@@ -16,7 +16,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      HAS_RELEASE_KEYSTORE: ${{ secrets.ROADTRIP_KEYSTORE_BASE64 != '' }}
+      HAS_RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -66,11 +66,24 @@ jobs:
       - name: Decode release keystore
         if: env.HAS_RELEASE_KEYSTORE == 'true'
         env:
-          KEYSTORE_BASE64: ${{ secrets.ROADTRIP_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           set -euo pipefail
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          echo "ROADTRIP_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          alias="${RELEASE_KEY_ALIAS:-}"
+          if [ -z "$alias" ]; then
+            alias="$(keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$STORE_PASSWORD" 2>/dev/null \
+              | awk '/PrivateKeyEntry/ {print $1; exit}')"
+          fi
+          if [ -z "$alias" ]; then
+            echo "No private key entry found in the release keystore." >&2
+            exit 1
+          fi
+          echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_ALIAS=$alias" >> "$GITHUB_ENV"
+          echo "Release keystore decoded (alias: $alias)."
 
       - name: Ensure debug keystore exists
         if: env.HAS_RELEASE_KEYSTORE != 'true'
@@ -89,9 +102,8 @@ jobs:
 
       - name: Build release APK
         env:
-          ROADTRIP_KEYSTORE_PASSWORD: ${{ secrets.ROADTRIP_KEYSTORE_PASSWORD }}
-          ROADTRIP_KEY_ALIAS: ${{ secrets.ROADTRIP_KEY_ALIAS }}
-          ROADTRIP_KEY_PASSWORD: ${{ secrets.ROADTRIP_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           gradle --no-daemon assembleRelease \

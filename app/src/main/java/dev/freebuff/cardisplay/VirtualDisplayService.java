@@ -217,6 +217,31 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     }
 
     @Override
+    public int resizeDisplay(int w, int h, int densityDpi) {
+        synchronized (lock) {
+            if (virtualDisplay == null || displayId < 0) {
+                return -1;
+            }
+            try {
+                int newWidth = Math.max(1, w);
+                int newHeight = Math.max(1, h);
+                int newDpi = densityDpi > 0 ? densityDpi : dpi;
+                virtualDisplay.resize(newWidth, newHeight, newDpi);
+                width = newWidth;
+                height = newHeight;
+                dpi = newDpi;
+                inputInjector.setDisplay(displayId, width, height);
+                Log.i(TAG, "Resized display " + displayId + " to "
+                        + width + "x" + height + "@" + dpi);
+                return displayId;
+            } catch (Throwable t) {
+                Log.e(TAG, "resizeDisplay failed", t);
+                return -1;
+            }
+        }
+    }
+
+    @Override
     public void releaseDisplay() {
         synchronized (lock) {
             releaseDisplayLocked();

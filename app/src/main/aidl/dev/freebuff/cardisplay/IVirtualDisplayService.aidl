@@ -9,6 +9,7 @@ import android.view.Surface;
 interface IVirtualDisplayService {
     int createDisplay(in Surface surface, int width, int height, int dpi);
     int updateSurface(in Surface surface, int width, int height, int dpi);
+    int resizeDisplay(int width, int height, int dpi);
     void releaseDisplay();
 
     String launchHome();

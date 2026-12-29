@@ -5,7 +5,7 @@ plugins {
 
 def appVersionName = (findProperty('versionName') ?: '1.0.0').toString()
 def appVersionCode = (findProperty('versionCode') ?: '1').toString().toInteger()
-def releaseKeystorePath = System.getenv('ROADTRIP_KEYSTORE_PATH')
+def releaseKeystorePath = System.getenv('RELEASE_KEYSTORE_PATH')
 def hasReleaseKeystore = releaseKeystorePath != null
         && !releaseKeystorePath.trim().isEmpty()
         && new File(releaseKeystorePath).isFile()
@@ -42,9 +42,9 @@ android {
         if (hasReleaseKeystore) {
             create('release') {
                 storeFile new File(releaseKeystorePath)
-                storePassword System.getenv('ROADTRIP_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('ROADTRIP_KEY_ALIAS')
-                keyPassword System.getenv('ROADTRIP_KEY_PASSWORD')
+                storePassword System.getenv('STORE_PASSWORD')
+                keyAlias System.getenv('RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
             }
         }
     }

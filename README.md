@@ -73,16 +73,16 @@ The `Release` GitHub Actions workflow (`.github/workflows/release.yml`) runs on 
 - It uses the workflow `GITHUB_TOKEN` with `contents: write` permission to create the tag and
   release.
 
-Release APKs are signed with an Android debug key unless you add these repository secrets:
+Release APKs are signed with these repository secrets:
 
-- `ROADTRIP_KEYSTORE_BASE64` — Base64 of the keystore file.
-- `ROADTRIP_KEYSTORE_PASSWORD`
-- `ROADTRIP_KEY_ALIAS`
-- `ROADTRIP_KEY_PASSWORD`
+- `RELEASE_KEYSTORE_BASE64` — Base64 of the keystore file.
+- `STORE_PASSWORD` — Keystore password.
+- `KEY_PASSWORD` — Key password.
+- `KEY_ALIAS` — Optional. The workflow finds the first private key alias when it is not set.
 
-The debug key on a hosted runner is new for each run. Without fixed signing secrets, a new
-release cannot install over an older release. Uninstall the old app first, or add a release
-keystore.
+If `RELEASE_KEYSTORE_BASE64` is not set, the workflow signs with a new debug key on the
+hosted runner. Without fixed signing secrets, a new release cannot install over an older
+release. Uninstall the old app first, or add the release keystore.
 
 ## Use
 
@@ -100,10 +100,10 @@ keystore.
    - **Pinch**: sends a two-finger pinch. The fingers lift 300 ms after the last scale event.
    - **Double tap**: a host double tap reported as scale factor `2.0` sends two taps.
    - On some head units, touch pan/zoom needs the map pan button that the template adds.
-   - **Home** in the action strip launches HOME on the virtual display again.
-5. Auto resizing: when Android Auto changes the visible area (split view, overlays, bars),
-   the compositor viewport updates immediately and the virtual display is resized after the
-   debounce. The display orientation is fixed to the host; portrait-only apps are letterboxed.
+5. Auto resizing: when Android Auto changes the visible and stable areas (split view,
+   overlays, bars), the compositor viewport updates immediately and the virtual display is
+   resized after the debounce. The display orientation is fixed to the host; portrait-only
+   apps are letterboxed.
 6. Audio:
    - In the phone app, tap **Forward audio** and choose **All apps** or one app in the list.
    - Allow `RECORD_AUDIO` (and notifications on Android 13+) and screen capture when asked.

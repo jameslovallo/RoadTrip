@@ -96,13 +96,8 @@ public final class MirrorScreen extends Screen
     @NonNull
     @Override
     public Template onGetTemplate() {
-        Action homeAction = new Action.Builder()
-                .setTitle("Home")
-                .setOnClickListener(this::launchHomeOnHelper)
-                .build();
         Action panAction = new Action.Builder(Action.PAN).build();
         return new NavigationTemplate.Builder()
-                .setActionStrip(new ActionStrip.Builder().addAction(homeAction).build())
                 .setMapActionStrip(new ActionStrip.Builder().addAction(panAction).build())
                 .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
                 .build();
@@ -262,41 +257,23 @@ public final class MirrorScreen extends Screen
             return;
         }
 
-        DisplayCompositor next;
-        try {
-            next = new DisplayCompositor(aaSurface, container.getWidth(), container.getHeight(),
-                    targetWidth, targetHeight, targetArea);
-        } catch (Throwable t) {
-            Log.e(TAG, "Could not create resized compositor", t);
-            return;
-        }
-
         int id;
         try {
-            id = service.updateSurface(next.getInputSurface(),
-                    targetWidth, targetHeight, targetDpi);
+            id = service.resizeDisplay(targetWidth, targetHeight, targetDpi);
         } catch (Throwable t) {
-            Log.e(TAG, "updateSurface failed", t);
+            Log.e(TAG, "Resize call failed", t);
             id = -1;
         }
         if (id < 0) {
-            next.release();
             Log.e(TAG, "Resize failed; keeping old display");
-            if (compositor != null) {
-                compositor.setViewport(targetArea);
-            }
+            compositor.setViewport(targetArea);
             return;
         }
 
-        DisplayCompositor old = compositor;
-        compositor = next;
         displayWidth = targetWidth;
         displayHeight = targetHeight;
         displayDpi = targetDpi;
         dragging = false;
-        if (old != null) {
-            old.release();
-        }
         Log.i(TAG, "Resized display " + displayId + " to "
                 + targetWidth + "x" + targetHeight + "@" + targetDpi);
     }
