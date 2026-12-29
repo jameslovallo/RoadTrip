@@ -97,7 +97,8 @@ release. Uninstall the old app first, or add the release keystore.
 5. Auto resizing: when Android Auto changes the visible and stable areas (split view,
    overlays, bars), the compositor viewport updates immediately and the virtual display is
    resized after the debounce. The display orientation is fixed to the host; portrait-only
-   apps are letterboxed.
+   apps are letterboxed. While the mirror surface is active, RoadTrip holds a screen-bright
+   wake lock so the phone stays awake and the virtual display does not blank out.
 6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 
@@ -134,7 +135,7 @@ Key source files:
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/HomeScreen.kt` — phone control state and
-  flows: permissions, capture consent, app launch control.
+  flows: permissions and app launch control.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripScreen.kt` — Compose screen layout and
   status card.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/Sections.kt` — Compose control sections.

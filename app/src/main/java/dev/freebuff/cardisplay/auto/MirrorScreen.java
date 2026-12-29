@@ -1,8 +1,10 @@
 package dev.freebuff.cardisplay.auto;
 
+import android.content.Context;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
@@ -65,6 +67,7 @@ public final class MirrorScreen extends Screen
     private int displayDpi = DEFAULT_DPI;
     private boolean pendingAttach;
     private boolean destroyed;
+    private PowerManager.WakeLock wakeLock;
 
     // Touch state lives in virtual-display pixel coordinates.
     private boolean hasAnchor;
@@ -152,6 +155,7 @@ public final class MirrorScreen extends Screen
         displayHeight = height;
         resetTouchState();
         applySurfaceLayout();
+        acquireWakeLock();
     }
 
     @Override
@@ -220,6 +224,45 @@ public final class MirrorScreen extends Screen
             return;
         }
         teardownDisplay(true, true);
+        releaseWakeLock();
+    }
+
+    /** Keeps the phone awake while the car mirror is active so the virtual display stays on. */
+    @SuppressWarnings("deprecation")
+    private void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            return;
+        }
+        try {
+            PowerManager powerManager = (PowerManager) getCarContext()
+                    .getSystemService(Context.POWER_SERVICE);
+            if (powerManager == null) {
+                return;
+            }
+            if (wakeLock == null) {
+                wakeLock = powerManager.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "RoadTrip:mirror");
+                wakeLock.setReferenceCounted(false);
+            }
+            wakeLock.acquire();
+            Log.i(TAG, "Wake lock acquired");
+        } catch (Throwable t) {
+            Log.w(TAG, "Wake lock acquire failed", t);
+        }
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock == null) {
+            return;
+        }
+        try {
+            if (wakeLock.isHeld()) {
+                wakeLock.release();
+                Log.i(TAG, "Wake lock released");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Wake lock release failed", t);
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -444,6 +487,7 @@ public final class MirrorScreen extends Screen
         }
         destroyed = true;
         teardownDisplay(true, true);
+        releaseWakeLock();
         ShizukuManager.get().removeListener(this);
         io.shutdownNow();
     }
