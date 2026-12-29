@@ -17,11 +17,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.freebuff.cardisplay.ShizukuManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+
+private sealed interface TrackpadEvent {
+    data class Move(val dx: Float, val dy: Float) : TrackpadEvent
+    object Click : TrackpadEvent
+    data class Scroll(val dx: Float, val dy: Float) : TrackpadEvent
+}
 
 /**
  * Phone-side control screen: permissions and app launching.
@@ -34,6 +41,8 @@ fun RoadTripApp() {
     var status by remember { mutableStateOf(readStatus()) }
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var favorites by remember { mutableStateOf(readFavorites(context)) }
+    var activeAppPackage by remember { mutableStateOf<String?>(null) }
+    val inputEvents = remember { Channel<TrackpadEvent>(Channel.UNLIMITED) }
 
     fun refresh() {
         status = readStatus()
@@ -59,6 +68,24 @@ fun RoadTripApp() {
             }
             if (output.startsWith("ERROR")) {
                 showSnackbar("Launch failed")
+            } else {
+                activeAppPackage = packageName
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        for (event in inputEvents) {
+            val service = ShizukuManager.get().service ?: continue
+            withContext(Dispatchers.IO) {
+                try {
+                    when (event) {
+                        is TrackpadEvent.Move -> service.trackpadMove(event.dx, event.dy)
+                        TrackpadEvent.Click -> service.trackpadClick()
+                        is TrackpadEvent.Scroll -> service.trackpadScroll(event.dx, event.dy)
+                    }
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -137,9 +164,14 @@ fun RoadTripApp() {
         status = status,
         apps = apps,
         favorites = favorites,
+        activeAppPackage = activeAppPackage,
         snackbarHostState = snackbarHostState,
         onGrantOrConnect = { onGrantOrConnect() },
         onLaunch = { launchOnDisplay(it) },
         onToggleFavorite = { toggleFavorite(it) },
+        onExitTrackpad = { activeAppPackage = null },
+        onTrackpadMove = { dx, dy -> inputEvents.trySend(TrackpadEvent.Move(dx, dy)) },
+        onTrackpadClick = { inputEvents.trySend(TrackpadEvent.Click) },
+        onTrackpadScroll = { dx, dy -> inputEvents.trySend(TrackpadEvent.Scroll(dx, dy)) },
     )
 }

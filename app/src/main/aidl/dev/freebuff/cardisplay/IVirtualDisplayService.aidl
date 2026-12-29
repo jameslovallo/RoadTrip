@@ -22,5 +22,9 @@ interface IVirtualDisplayService {
     boolean swipe(float x1, float y1, float x2, float y2, int durationMs);
     boolean scale(float focusX, float focusY, float scaleFactor);
 
+    boolean trackpadMove(float dx, float dy);
+    boolean trackpadClick();
+    boolean trackpadScroll(float dx, float dy);
+
     void destroy();
 }

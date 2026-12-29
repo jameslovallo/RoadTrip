@@ -516,6 +516,21 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     }
 
     @Override
+    public boolean trackpadMove(float dx, float dy) {
+        return inputInjector.trackpadMove(dx, dy);
+    }
+
+    @Override
+    public boolean trackpadClick() {
+        return inputInjector.trackpadClick();
+    }
+
+    @Override
+    public boolean trackpadScroll(float dx, float dy) {
+        return inputInjector.trackpadScroll(dx, dy);
+    }
+
+    @Override
     public void destroy() {
         synchronized (lock) {
             releaseDisplayLocked();

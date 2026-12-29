@@ -101,8 +101,12 @@ release. Uninstall the old app first, or add the release keystore.
    wake lock so the phone stays awake and the virtual display does not blank out.
 6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
-7. Keyboard: text fields on the virtual display open the keyboard on the phone's main
-   screen, not on the virtual display. Keep the phone unlocked so the keyboard can show.
+7. Trackpad: after the app opens on the virtual display, the phone shows a trackpad.
+   Drag with one finger to move the pointer on the virtual display. Tap to click.
+   Drag with two fingers to scroll. Use the back arrow to return to the app list.
+8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
+   the phone's main screen, not on the virtual display. Keep the phone unlocked so the
+   keyboard can show.
 
 ## Architecture
 

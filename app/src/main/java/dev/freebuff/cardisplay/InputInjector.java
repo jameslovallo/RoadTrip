@@ -26,10 +26,13 @@ final class InputInjector {
     private final Object inputManager;
     private final Method injectInputEvent;
     private final Method setDisplayId;
+    private final Method setActionButton;
 
     private int displayId = -1;
     private int displayWidth = 1;
     private int displayHeight = 1;
+    private float cursorX;
+    private float cursorY;
 
     private boolean streamDown;
     private long streamDownTime;
@@ -100,6 +103,15 @@ final class InputInjector {
             Log.e(TAG, "Could not find InputEvent.setDisplayId", t);
         }
         this.setDisplayId = setDisplay;
+
+        Method setAction = null;
+        try {
+            setAction = MotionEvent.class.getDeclaredMethod("setActionButton", int.class);
+            setAction.setAccessible(true);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not find MotionEvent.setActionButton", t);
+        }
+        this.setActionButton = setAction;
     }
 
     void setDisplay(int id, int width, int height) {
@@ -108,9 +120,22 @@ final class InputInjector {
                 finalizePinchLocked();
                 finishStreamLocked();
             }
+            boolean sameDisplay = displayId == id && displayWidth > 0 && displayHeight > 0;
+            float oldCursorX = cursorX;
+            float oldCursorY = cursorY;
+            float oldWidth = displayWidth;
+            float oldHeight = displayHeight;
             displayId = id;
             displayWidth = Math.max(1, width);
             displayHeight = Math.max(1, height);
+            if (sameDisplay) {
+                cursorX = clamp(oldCursorX * displayWidth / oldWidth, 0f, displayWidth - 1f);
+                cursorY = clamp(oldCursorY * displayHeight / oldHeight, 0f,
+                        displayHeight - 1f);
+            } else {
+                cursorX = displayWidth / 2f;
+                cursorY = displayHeight / 2f;
+            }
         }
     }
 
@@ -187,6 +212,75 @@ final class InputInjector {
             }
             SystemClock.sleep(40L);
             return touchUp(x, y);
+        }
+    }
+
+    /** Moves a mouse pointer on the virtual display. Deltas are fractions of its size. */
+    boolean trackpadMove(float dxFraction, float dyFraction) {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return false;
+            }
+            finalizePinchLocked();
+            if (streamDown) {
+                finishStreamLocked();
+            }
+            cursorX = clamp(cursorX + dxFraction * displayWidth, 0f, displayWidth - 1f);
+            cursorY = clamp(cursorY + dyFraction * displayHeight, 0f, displayHeight - 1f);
+            long now = SystemClock.uptimeMillis();
+            return sendMouseLocked(MotionEvent.ACTION_HOVER_MOVE, now, now, 0, 0, 0f, 0f);
+        }
+    }
+
+    /** Left-clicks at the mouse pointer position on the virtual display. */
+    boolean trackpadClick() {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return false;
+            }
+            finalizePinchLocked();
+            if (streamDown) {
+                finishStreamLocked();
+            }
+            long downTime = SystemClock.uptimeMillis();
+            long now = downTime;
+            boolean ok = sendMouseLocked(MotionEvent.ACTION_DOWN, downTime, now,
+                    MotionEvent.BUTTON_PRIMARY, 0, 0f, 0f);
+            if (ok) {
+                ok = sendMouseLocked(MotionEvent.ACTION_BUTTON_PRESS, downTime, now,
+                        MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, 0f, 0f);
+            }
+            if (ok) {
+                ok = sendMouseLocked(MotionEvent.ACTION_BUTTON_RELEASE, downTime, now,
+                        0, MotionEvent.BUTTON_PRIMARY, 0f, 0f);
+            }
+            if (ok) {
+                ok = sendMouseLocked(MotionEvent.ACTION_UP, downTime, now,
+                        0, 0, 0f, 0f);
+            }
+            Log.d(TAG, "trackpadClick " + cursorX + "," + cursorY + " -> " + ok);
+            return ok;
+        }
+    }
+
+    /** Scrolls at the mouse pointer position. Deltas are fractions of the display size. */
+    boolean trackpadScroll(float dxFraction, float dyFraction) {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return false;
+            }
+            finalizePinchLocked();
+            if (streamDown) {
+                finishStreamLocked();
+            }
+            float hScroll = clamp(-dxFraction * 8f, -10f, 10f);
+            float vScroll = clamp(-dyFraction * 8f, -10f, 10f);
+            if (hScroll == 0f && vScroll == 0f) {
+                return false;
+            }
+            long now = SystemClock.uptimeMillis();
+            return sendMouseLocked(MotionEvent.ACTION_SCROLL, now, now,
+                    0, 0, hScroll, vScroll);
         }
     }
 
@@ -334,6 +428,48 @@ final class InputInjector {
                 2, pinchXs, pinchYs, pinchDownTime);
         sendMultiLocked(MotionEvent.ACTION_UP, 1,
                 new float[] {pinchXs[0]}, new float[] {pinchYs[0]}, pinchDownTime);
+    }
+
+    private boolean sendMouseLocked(int action, long downTime, long eventTime,
+            int buttonState, int actionButton, float hScroll, float vScroll) {
+        if (displayId < 0 || inputManager == null || injectInputEvent == null) {
+            return false;
+        }
+        MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
+        props.id = 0;
+        props.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        coords.x = clamp(cursorX, 0f, displayWidth - 1f);
+        coords.y = clamp(cursorY, 0f, displayHeight - 1f);
+        coords.pressure = (action == MotionEvent.ACTION_HOVER_MOVE
+                || action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_BUTTON_RELEASE) ? 0f : 1f;
+        coords.size = 1f;
+        if (hScroll != 0f || vScroll != 0f) {
+            coords.setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll);
+            coords.setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll);
+        }
+        MotionEvent event = MotionEvent.obtain(
+                downTime, eventTime, action, 1,
+                new MotionEvent.PointerProperties[] {props},
+                new MotionEvent.PointerCoords[] {coords},
+                0, buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+        try {
+            event.setSource(InputDevice.SOURCE_MOUSE);
+            if (actionButton != 0 && setActionButton != null) {
+                setActionButton.invoke(event, actionButton);
+            }
+            if (setDisplayId != null) {
+                setDisplayId.invoke(event, displayId);
+            }
+            Object result = injectInputEvent.invoke(inputManager, event, INJECT_MODE_ASYNC);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable t) {
+            Log.w(TAG, "Mouse injectInputEvent failed", t);
+            return false;
+        } finally {
+            event.recycle();
+        }
     }
 
     private boolean sendSingleLocked(int action, float x, float y, long downTime) {

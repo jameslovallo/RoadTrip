@@ -36,12 +36,29 @@ internal fun RoadTripScreen(
     status: RoadTripStatus,
     apps: List<AppEntry>,
     favorites: Set<String>,
+    activeAppPackage: String?,
     snackbarHostState: SnackbarHostState,
     onGrantOrConnect: () -> Unit,
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onExitTrackpad: () -> Unit,
+    onTrackpadMove: (Float, Float) -> Unit,
+    onTrackpadClick: () -> Unit,
+    onTrackpadScroll: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (activeAppPackage != null) {
+        val activeApp = apps.firstOrNull { it.packageName == activeAppPackage }
+        TrackpadScreen(
+            appLabel = activeApp?.label ?: activeAppPackage,
+            onBack = onExitTrackpad,
+            onMove = onTrackpadMove,
+            onClick = onTrackpadClick,
+            onScroll = onTrackpadScroll,
+            modifier = modifier,
+        )
+        return
+    }
     val scrollBehavior =
         TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     val safePadding = rememberSafeAreaPadding()
@@ -107,7 +124,7 @@ internal fun RoadTripScreen(
 }
 
 @Composable
-private fun rememberSafeAreaPadding(): PaddingValues {
+internal fun rememberSafeAreaPadding(): PaddingValues {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val view = LocalView.current
