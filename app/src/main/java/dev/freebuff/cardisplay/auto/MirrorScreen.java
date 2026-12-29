@@ -15,15 +15,13 @@ import androidx.car.app.SurfaceCallback;
 import androidx.car.app.SurfaceContainer;
 import androidx.car.app.model.Action;
 import androidx.car.app.model.ActionStrip;
-import androidx.car.app.model.ItemList;
 import androidx.car.app.model.Template;
-import androidx.car.app.navigation.model.MapTemplate;
 import androidx.car.app.navigation.model.NavigationTemplate;
-import androidx.car.app.versioning.CarAppApiLevels;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -103,18 +101,28 @@ public final class MirrorScreen extends Screen
     public Template onGetTemplate() {
         Action panAction = new Action.Builder(Action.PAN).build();
         ActionStrip mapStrip = new ActionStrip.Builder().addAction(panAction).build();
-        if (getCarContext().getCarAppApiLevel() >= CarAppApiLevels.LEVEL_5) {
-            // MapTemplate has no required action strip, so no toolbar space is reserved.
-            return new MapTemplate.Builder()
-                    .setItemList(new ItemList.Builder().build())
-                    .setActionStrip(mapStrip)
-                    .build();
-        }
-        return new NavigationTemplate.Builder()
+        NavigationTemplate template = new NavigationTemplate.Builder()
                 .setActionStrip(emptyActionStrip())
                 .setMapActionStrip(mapStrip)
                 .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
                 .build();
+        return removeActionStrip(template);
+    }
+
+    /**
+     * NavigationTemplate reserves toolbar space even when its action strip is empty.
+     * The host accepts a template with no action strip and then hides the toolbar, so
+     * clear the strip after building.
+     */
+    private static NavigationTemplate removeActionStrip(NavigationTemplate template) {
+        try {
+            Field field = NavigationTemplate.class.getDeclaredField("mActionStrip");
+            field.setAccessible(true);
+            field.set(template, null);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not remove action strip", e);
+        }
+        return template;
     }
 
     /**
