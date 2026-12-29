@@ -20,6 +20,7 @@ import androidx.car.app.navigation.model.NavigationTemplate;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
+import java.lang.reflect.Constructor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -98,9 +99,26 @@ public final class MirrorScreen extends Screen
     public Template onGetTemplate() {
         Action panAction = new Action.Builder(Action.PAN).build();
         return new NavigationTemplate.Builder()
+                .setActionStrip(emptyActionStrip())
                 .setMapActionStrip(new ActionStrip.Builder().addAction(panAction).build())
                 .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
                 .build();
+    }
+
+    /**
+     * NavigationTemplate requires an action strip, but we do not want any toolbar.
+     * The public ActionStrip.Builder rejects an empty strip, so use the library's
+     * empty serialization constructor instead.
+     */
+    private static ActionStrip emptyActionStrip() {
+        try {
+            Constructor<ActionStrip> constructor = ActionStrip.class.getDeclaredConstructor();
+            constructor.setAccessible(true);
+            return constructor.newInstance();
+        } catch (Exception e) {
+            Log.w(TAG, "Empty action strip unavailable; using app icon", e);
+            return new ActionStrip.Builder().addAction(Action.APP_ICON).build();
+        }
     }
 
     @Override
