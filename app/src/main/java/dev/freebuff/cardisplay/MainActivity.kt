@@ -8,8 +8,8 @@ import dev.freebuff.cardisplay.ui.RoadTripApp
 import dev.freebuff.cardisplay.ui.RoadTripTheme
 
 /**
- * Phone-side control screen: grants Shizuku access, starts audio capture consent,
- * and can launch an app on the active virtual display.
+ * Phone-side control screen: grants Shizuku access and can launch an app on the
+ * active virtual display.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

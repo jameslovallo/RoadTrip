@@ -36,14 +36,8 @@ internal fun RoadTripScreen(
     status: RoadTripStatus,
     apps: List<AppEntry>,
     favorites: Set<String>,
-    audioMenuOpen: Boolean,
     snackbarHostState: SnackbarHostState,
     onGrantOrConnect: () -> Unit,
-    onAllowAudio: () -> Unit,
-    onForwardAudio: () -> Unit,
-    onStopAudio: () -> Unit,
-    onAudioMenuDismiss: () -> Unit,
-    onAudioChoice: (AppEntry?) -> Unit,
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -84,19 +78,12 @@ internal fun RoadTripScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                val needsPermissions = !status.helperBound || !status.recordAudioGranted
-                if (needsPermissions) {
+                if (!status.helperBound) {
                     PermissionsCard(
                         status = status,
                         onGrantOrConnect = onGrantOrConnect,
-                        onAllowAudio = onAllowAudio,
                     )
                 }
-                AudioCard(
-                    capturing = status.audioCapturing,
-                    onForward = onForwardAudio,
-                    onStop = onStopAudio,
-                )
                 val favoriteApps = apps.filter { it.packageName in favorites }
                 if (favoriteApps.isNotEmpty()) {
                     SectionHeader("Favorites")
@@ -116,14 +103,6 @@ internal fun RoadTripScreen(
                 )
             }
         }
-    }
-    if (audioMenuOpen) {
-        AudioSourceSheet(
-            apps = apps,
-            favorites = favorites,
-            onDismiss = onAudioMenuDismiss,
-            onSelect = onAudioChoice,
-        )
     }
 }
 

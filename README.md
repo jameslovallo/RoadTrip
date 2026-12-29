@@ -10,12 +10,6 @@ RoadTrip is an Android app that prototypes this path:
   automatically after a 150 ms debounce.
 - Touch events on the car surface are mapped to virtual-display pixels and injected with
   hidden `InputManager` APIs.
-- System media audio is captured with `MediaProjection` + `AudioPlaybackCaptureConfiguration`,
-  played with `AudioTrack`, and exposed through a `MediaBrowserService` + `MediaSession` so
-  Android Auto lists it as a media app and routes its audio.
-
-The Shizuku helper handles display and input only. Audio capture uses normal app permissions
-(`RECORD_AUDIO` plus user consent) and does not need Shizuku or root.
 
 ## Requirements
 
@@ -88,7 +82,7 @@ release. Uninstall the old app first, or add the release keystore.
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
 2. On the **Permissions** card, tap the Shizuku button and approve the dialog. The helper
-   binds automatically. Grant audio permission if asked. The card hides when both are done.
+   binds automatically. The card hides when it is connected.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -104,18 +98,7 @@ release. Uninstall the old app first, or add the release keystore.
    overlays, bars), the compositor viewport updates immediately and the virtual display is
    resized after the debounce. The display orientation is fixed to the host; portrait-only
    apps are letterboxed.
-6. Audio:
-   - In the phone app, tap **Forward audio** and choose **All apps** or one app in the list.
-   - Allow `RECORD_AUDIO` (and notifications on Android 13+) and screen capture when asked.
-     Screen capture is used only to authorize audio capture.
-   - Choosing one app also launches that app on the virtual display.
-   - The foreground service captures audio from other apps with usages `media`, `game`, and
-     `unknown` (or only the chosen app's UID), and plays it through `AudioTrack`. It does not
-     request audio focus, so the source apps keep playing while they are mirrored.
-   - In Android Auto, open the **RoadTrip** media app. The active session is titled
-     **System audio** and supports play, pause, and stop. Android Auto routes the media stream.
-   - Tap **Stop audio** in the phone app to stop.
-7. Launching another app on the virtual display: while the Android Auto session is active,
+6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 
 ## Architecture
@@ -125,13 +108,13 @@ Android Auto host Surface
         │
         ▼
 MirrorScreen (NavigationTemplate + SurfaceCallback)
-  │  visible area, touches                       ▲ audio route
-  ▼                                              │
-DisplayCompositor (EGL/GLES) ── draws viewport   AudioMirrorService
-  ▲ input SurfaceTexture                         │ MediaBrowserService + MediaSession
-  │                                              │
-VirtualDisplayService (Shizuku, UID 2000)        ├─ AudioRecord (AudioPlaybackCapture)
-  ├─ DisplayManager.createVirtualDisplay         └─ AudioTrack (USAGE_MEDIA)
+  │  visible area, touches
+  ▼
+DisplayCompositor (EGL/GLES) ── draws viewport
+  ▲ input SurfaceTexture
+  │
+VirtualDisplayService (Shizuku, UID 2000)
+  ├─ DisplayManager.createVirtualDisplay
   ├─ am start --display <id> ...
   └─ InputManager.injectInputEvent (display ID set)
 ```
@@ -149,8 +132,6 @@ Key source files:
   AA surface renderer with an explicit viewport.
 - `app/src/main/java/dev/freebuff/cardisplay/auto/MirrorScreen.java` — Android Auto surface,
   resize debounce, touch mapping.
-- `app/src/main/java/dev/freebuff/cardisplay/audio/AudioMirrorService.java` — audio capture,
-  playback, MediaSession.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/HomeScreen.kt` — phone control state and
   flows: permissions, capture consent, app launch control.
@@ -175,13 +156,6 @@ and device display group. If a flag set is rejected, the helper retries with few
 - The debug APK builds, but it was **not run on a phone, car head unit, or emulator** in the
   build environment. Runtime behavior is unverified. The phone UI was not viewed on a device
   or emulator either.
-- Audio capture is unprivileged `MediaProjection` playback capture, not shell/root
-  `REMOTE_SUBMIX`. It captures matching audio from all eligible apps, not only apps on the
-  virtual display. DRM-protected audio, calls, and apps that disallow capture stay silent.
-- Because source apps keep playing and are not muted, the same audio can be audible twice
-  when the phone also routes the source to the same car output. Avoid this in a production
-  version with a dedicated or muted submix.
-- `RECORD_AUDIO` is required for `AudioPlaybackCapture`.
 - Pinch and double-tap behavior depends on what the car host reports through
   `SurfaceCallback`; some hosts do not send all gestures.
 - Direct `onClick` requires Car API 5. Older hosts may not send it.
@@ -193,5 +167,5 @@ and device display group. If a flag set is rejected, the helper retries with few
 Useful log tags:
 
 ```bash
-adb logcat -s ShizukuManager VdUserService VdInputInjector MirrorScreen DisplayCompositor AudioMirrorService
+adb logcat -s ShizukuManager VdUserService VdInputInjector MirrorScreen DisplayCompositor
 ```
