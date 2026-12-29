@@ -53,18 +53,7 @@ public final class MirrorScreen extends Screen
         thread.setDaemon(true);
         return thread;
     });
-    private final TrackpadCursorState.Listener cursorListener =
-            (visible, xFraction, yFraction) -> main.post(() -> {
-                if (destroyed) {
-                    return;
-                }
-                cursorVisible = visible;
-                cursorXFraction = xFraction;
-                cursorYFraction = yFraction;
-                if (compositor != null) {
-                    compositor.setCursor(visible, xFraction, yFraction);
-                }
-            });
+    private final TrackpadCursorState.Listener cursorListener;
 
     private final Rect visibleArea = new Rect();
     private final Rect stableArea = new Rect();
@@ -103,6 +92,17 @@ public final class MirrorScreen extends Screen
 
     public MirrorScreen(@NonNull CarContext carContext) {
         super(carContext);
+        cursorListener = (visible, xFraction, yFraction) -> main.post(() -> {
+            if (destroyed) {
+                return;
+            }
+            cursorVisible = visible;
+            cursorXFraction = xFraction;
+            cursorYFraction = yFraction;
+            if (compositor != null) {
+                compositor.setCursor(visible, xFraction, yFraction);
+            }
+        });
         carContext.getCarService(AppManager.class).setSurfaceCallback(this);
         ShizukuManager.get().init(carContext);
         TrackpadCursorState.setListener(cursorListener);
