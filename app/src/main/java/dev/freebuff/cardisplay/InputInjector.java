@@ -215,11 +215,15 @@ final class InputInjector {
         }
     }
 
-    /** Moves a mouse pointer on the virtual display. Deltas are fractions of its size. */
-    boolean trackpadMove(float dxFraction, float dyFraction) {
+    /**
+     * Moves a mouse pointer on the virtual display. Deltas are fractions of its size.
+     * Returns the new pointer position as {x, y} fractions of the display, or an empty
+     * array when injection fails.
+     */
+    float[] trackpadMove(float dxFraction, float dyFraction) {
         synchronized (lock) {
             if (displayId < 0) {
-                return false;
+                return new float[0];
             }
             finalizePinchLocked();
             if (streamDown) {
@@ -228,8 +232,25 @@ final class InputInjector {
             cursorX = clamp(cursorX + dxFraction * displayWidth, 0f, displayWidth - 1f);
             cursorY = clamp(cursorY + dyFraction * displayHeight, 0f, displayHeight - 1f);
             long now = SystemClock.uptimeMillis();
-            return sendMouseLocked(MotionEvent.ACTION_HOVER_MOVE, now, now, 0, 0, 0f, 0f);
+            boolean ok = sendMouseLocked(MotionEvent.ACTION_HOVER_MOVE, now, now, 0, 0, 0f, 0f);
+            return ok ? cursorFractionLocked() : new float[0];
         }
+    }
+
+    /** Returns the current pointer position as {x, y} fractions of the display. */
+    float[] getCursorPosition() {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return new float[0];
+            }
+            return cursorFractionLocked();
+        }
+    }
+
+    private float[] cursorFractionLocked() {
+        float x = clamp(cursorX / Math.max(1f, displayWidth), 0f, 1f);
+        float y = clamp(cursorY / Math.max(1f, displayHeight), 0f, 1f);
+        return new float[] {x, y};
     }
 
     /** Left-clicks at the mouse pointer position on the virtual display. */

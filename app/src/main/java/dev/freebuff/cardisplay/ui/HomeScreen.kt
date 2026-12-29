@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.freebuff.cardisplay.ShizukuManager
+import dev.freebuff.cardisplay.TrackpadCursorState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -28,6 +29,8 @@ private sealed interface TrackpadEvent {
     data class Move(val dx: Float, val dy: Float) : TrackpadEvent
     object Click : TrackpadEvent
     data class Scroll(val dx: Float, val dy: Float) : TrackpadEvent
+    object Show : TrackpadEvent
+    object Hide : TrackpadEvent
 }
 
 /**
@@ -76,18 +79,51 @@ fun RoadTripApp() {
 
     LaunchedEffect(Unit) {
         for (event in inputEvents) {
+            if (event is TrackpadEvent.Hide) {
+                TrackpadCursorState.hide()
+                continue
+            }
             val service = ShizukuManager.get().service ?: continue
             withContext(Dispatchers.IO) {
                 try {
                     when (event) {
-                        is TrackpadEvent.Move -> service.trackpadMove(event.dx, event.dy)
+                        is TrackpadEvent.Move -> {
+                            val position = service.trackpadMove(event.dx, event.dy)
+                            if (position != null && position.size >= 2) {
+                                TrackpadCursorState.show(position[0], position[1])
+                            }
+                        }
                         TrackpadEvent.Click -> service.trackpadClick()
                         is TrackpadEvent.Scroll -> service.trackpadScroll(event.dx, event.dy)
+                        TrackpadEvent.Show -> {
+                            val position = service.getCursorPosition()
+                            if (position != null && position.size >= 2) {
+                                TrackpadCursorState.show(position[0], position[1])
+                            } else {
+                                TrackpadCursorState.show(0.5f, 0.5f)
+                            }
+                        }
+                        TrackpadEvent.Hide -> Unit
                     }
                 } catch (_: Throwable) {
+                    if (event is TrackpadEvent.Show) {
+                        TrackpadCursorState.show(0.5f, 0.5f)
+                    }
                 }
             }
         }
+    }
+
+    LaunchedEffect(activeAppPackage) {
+        if (activeAppPackage != null) {
+            inputEvents.trySend(TrackpadEvent.Show)
+        } else {
+            inputEvents.trySend(TrackpadEvent.Hide)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { TrackpadCursorState.hide() }
     }
 
     fun onGrantOrConnect() {

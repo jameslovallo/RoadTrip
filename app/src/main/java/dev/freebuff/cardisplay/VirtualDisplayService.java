@@ -516,7 +516,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     }
 
     @Override
-    public boolean trackpadMove(float dx, float dy) {
+    public float[] trackpadMove(float dx, float dy) {
         return inputInjector.trackpadMove(dx, dy);
     }
 
@@ -528,6 +528,11 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     @Override
     public boolean trackpadScroll(float dx, float dy) {
         return inputInjector.trackpadScroll(dx, dy);
+    }
+
+    @Override
+    public float[] getCursorPosition() {
+        return inputInjector.getCursorPosition();
     }
 
     @Override

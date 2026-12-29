@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import dev.freebuff.cardisplay.DisplayCompositor;
 import dev.freebuff.cardisplay.IVirtualDisplayService;
 import dev.freebuff.cardisplay.ShizukuManager;
+import dev.freebuff.cardisplay.TrackpadCursorState;
 
 /**
  * NavigationTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
@@ -52,6 +53,18 @@ public final class MirrorScreen extends Screen
         thread.setDaemon(true);
         return thread;
     });
+    private final TrackpadCursorState.Listener cursorListener =
+            (visible, xFraction, yFraction) -> main.post(() -> {
+                if (destroyed) {
+                    return;
+                }
+                cursorVisible = visible;
+                cursorXFraction = xFraction;
+                cursorYFraction = yFraction;
+                if (compositor != null) {
+                    compositor.setCursor(visible, xFraction, yFraction);
+                }
+            });
 
     private final Rect visibleArea = new Rect();
     private final Rect stableArea = new Rect();
@@ -68,6 +81,9 @@ public final class MirrorScreen extends Screen
     private boolean pendingAttach;
     private boolean destroyed;
     private PowerManager.WakeLock wakeLock;
+    private boolean cursorVisible;
+    private float cursorXFraction = 0.5f;
+    private float cursorYFraction = 0.5f;
 
     // Touch state lives in virtual-display pixel coordinates.
     private boolean hasAnchor;
@@ -89,6 +105,7 @@ public final class MirrorScreen extends Screen
         super(carContext);
         carContext.getCarService(AppManager.class).setSurfaceCallback(this);
         ShizukuManager.get().init(carContext);
+        TrackpadCursorState.setListener(cursorListener);
         ShizukuManager.get().addListener(this);
         getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
             if (event == Lifecycle.Event.ON_DESTROY) {
@@ -318,6 +335,7 @@ public final class MirrorScreen extends Screen
             displayDpi = targetDpi;
             compositor.setInputSize(targetWidth, targetHeight);
             applyViewport(targetArea);
+            applyCursorConfig();
             dragging = false;
             Log.i(TAG, "Resized display " + displayId + " to "
                     + targetWidth + "x" + targetHeight + "@" + targetDpi);
@@ -344,6 +362,7 @@ public final class MirrorScreen extends Screen
             displayDpi = targetDpi;
             compositor.setInputSize(targetWidth, targetHeight);
             applyViewport(targetArea);
+            applyCursorConfig();
             dragging = false;
             pendingAttach = false;
             Log.i(TAG, "Recreated display " + displayId + " at "
@@ -362,6 +381,15 @@ public final class MirrorScreen extends Screen
         }
     }
 
+    private void applyCursorConfig() {
+        if (compositor == null) {
+            return;
+        }
+        float density = displayDpi > 0 ? displayDpi / 160f : 1f;
+        compositor.setCursorSize(24f * density);
+        compositor.setCursor(cursorVisible, cursorXFraction, cursorYFraction);
+    }
+
     private void ensureCompositor(int width, int height, int dpi, Rect area) {
         if (compositor != null || aaSurface == null || container == null) {
             return;
@@ -373,6 +401,7 @@ public final class MirrorScreen extends Screen
             displayHeight = height;
             displayDpi = dpi;
             viewport.set(area);
+            applyCursorConfig();
         } catch (Throwable t) {
             compositor = null;
             Log.e(TAG, "Could not create compositor", t);
@@ -397,6 +426,7 @@ public final class MirrorScreen extends Screen
         displayHeight = height;
         displayDpi = dpi;
         viewport.set(area);
+        applyCursorConfig();
         dragging = false;
         pendingAttach = true;
         if (old != null) {
@@ -488,6 +518,8 @@ public final class MirrorScreen extends Screen
         destroyed = true;
         teardownDisplay(true, true);
         releaseWakeLock();
+        TrackpadCursorState.setListener(null);
+        cursorVisible = false;
         ShizukuManager.get().removeListener(this);
         io.shutdownNow();
     }

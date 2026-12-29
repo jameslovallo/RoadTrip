@@ -66,6 +66,11 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
     private boolean released;
     private boolean frameAvailable;
     private boolean viewportDirty = true;
+    private boolean cursorVisible;
+    private float cursorX = 0.5f;
+    private float cursorY = 0.5f;
+    private float cursorSize = 24f;
+    private boolean cursorDirty = true;
     private volatile String initError;
 
     public DisplayCompositor(Surface outputSurface, int outputWidth, int outputHeight,
@@ -122,6 +127,37 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
         }
     }
 
+    /** Sets the pointer size in virtual-display pixels. */
+    public void setCursorSize(float sizePx) {
+        float safeSize = Math.max(8f, sizePx);
+        synchronized (lock) {
+            if (cursorSize == safeSize) {
+                return;
+            }
+            cursorSize = safeSize;
+            cursorDirty = true;
+            lock.notifyAll();
+        }
+    }
+
+    /** Shows or hides the pointer. Fractions are relative to the virtual display. */
+    public void setCursor(boolean visible, float xFraction, float yFraction) {
+        float safeX = clamp01(xFraction);
+        float safeY = clamp01(yFraction);
+        synchronized (lock) {
+            if (cursorVisible == visible
+                    && Math.abs(cursorX - safeX) < 0.0001f
+                    && Math.abs(cursorY - safeY) < 0.0001f) {
+                return;
+            }
+            cursorVisible = visible;
+            cursorX = safeX;
+            cursorY = safeY;
+            cursorDirty = true;
+            lock.notifyAll();
+        }
+    }
+
     @Override
     public void onFrameAvailable(SurfaceTexture surfaceTexture) {
         synchronized (lock) {
@@ -156,6 +192,7 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
         Surface textureSurface = null;
         int program = 0;
         int textureId = 0;
+        CursorRenderer cursorRenderer = null;
         boolean readyCounted = false;
         try {
             eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -236,6 +273,14 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
                     GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
+            CursorRenderer cursor = null;
+            try {
+                cursor = new CursorRenderer();
+            } catch (Throwable t) {
+                Log.w(TAG, "Cursor overlay unavailable", t);
+            }
+            cursorRenderer = cursor;
+
             int textureWidth;
             int textureHeight;
             synchronized (lock) {
@@ -282,18 +327,31 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 boolean newFrame;
                 boolean redraw;
                 Rect drawRect;
+                boolean cursorVisibleNow;
+                float cursorXNow;
+                float cursorYNow;
+                float cursorSizeNow;
+                int cursorInputWidth;
+                int cursorInputHeight;
                 synchronized (lock) {
-                    while (running && !frameAvailable && !viewportDirty) {
+                    while (running && !frameAvailable && !viewportDirty && !cursorDirty) {
                         lock.wait(500L);
                     }
                     if (!running) {
                         break;
                     }
                     newFrame = frameAvailable;
-                    redraw = newFrame || viewportDirty;
+                    redraw = newFrame || viewportDirty || cursorDirty;
                     frameAvailable = false;
                     viewportDirty = false;
+                    cursorDirty = false;
                     drawRect = new Rect(viewport);
+                    cursorVisibleNow = cursorVisible;
+                    cursorXNow = cursorX;
+                    cursorYNow = cursorY;
+                    cursorSizeNow = cursorSize;
+                    cursorInputWidth = inputWidth;
+                    cursorInputHeight = inputHeight;
                 }
                 if (!redraw) {
                     continue;
@@ -333,6 +391,12 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     GLES20.glDisableVertexAttribArray(positionLocation);
                     GLES20.glDisableVertexAttribArray(texCoordLocation);
                     GLES20.glUseProgram(0);
+                    if (cursorRenderer != null && cursorVisibleNow) {
+                        // The GL viewport is the display area, so the pointer clips to it.
+                        cursorRenderer.draw(drawRect.width(), drawRect.height(),
+                                cursorInputWidth, cursorInputHeight,
+                                cursorXNow, cursorYNow, cursorSizeNow);
+                    }
                 }
 
                 if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
@@ -351,6 +415,10 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 running = false;
             }
             try {
+                if (cursorRenderer != null) {
+                    cursorRenderer.release();
+                    cursorRenderer = null;
+                }
                 if (program != 0) {
                     GLES20.glDeleteProgram(program);
                 }
@@ -388,6 +456,13 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 inputSurface = null;
             }
         }
+    }
+
+    private static float clamp01(float value) {
+        if (Float.isNaN(value)) {
+            return 0.5f;
+        }
+        return Math.max(0f, Math.min(1f, value));
     }
 
     private static int compileShader(int type, String source) {
