@@ -458,6 +458,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
         }
     }
 
+    /** Shows the keyboard on the phone's main display, not on the virtual display. */
     private void applyImePolicy(int id) {
         try {
             Class<?> windowManagerGlobal = Class.forName("android.view.WindowManagerGlobal");
@@ -466,10 +467,19 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
             getService.setAccessible(true);
             Object windowManager = getService.invoke(null);
             Class<?> iWindowManager = Class.forName("android.view.IWindowManager");
-            Method setPolicy = iWindowManager.getMethod(
-                    "setDisplayImePolicy", int.class, int.class);
-            setPolicy.invoke(windowManager, id, 0);
-            Log.d(TAG, "Set local IME policy for display " + id);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // DISPLAY_IME_POLICY_FALLBACK_DISPLAY: the IME uses the default display.
+                Method setPolicy = iWindowManager.getMethod(
+                        "setDisplayImePolicy", int.class, int.class);
+                setPolicy.invoke(windowManager, id, 1);
+                Log.d(TAG, "Set fallback IME policy for display " + id);
+            } else {
+                // Pre-Android 12: false keeps the IME off the virtual display.
+                Method setShow = iWindowManager.getMethod(
+                        "setShouldShowIme", int.class, boolean.class);
+                setShow.invoke(windowManager, id, false);
+                Log.d(TAG, "Disabled local IME for display " + id);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "Could not set IME policy: " + t);
         }
