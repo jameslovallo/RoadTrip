@@ -13,14 +13,12 @@ import androidx.car.app.CarContext;
 import androidx.car.app.Screen;
 import androidx.car.app.SurfaceCallback;
 import androidx.car.app.SurfaceContainer;
-import androidx.car.app.model.Action;
-import androidx.car.app.model.ActionStrip;
+import androidx.car.app.model.ItemList;
 import androidx.car.app.model.Template;
-import androidx.car.app.navigation.model.NavigationTemplate;
+import androidx.car.app.navigation.model.MapTemplate;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,7 +28,7 @@ import dev.freebuff.cardisplay.IVirtualDisplayService;
 import dev.freebuff.cardisplay.ShizukuManager;
 
 /**
- * NavigationTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
+ * MapTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
  * The virtual display size follows the visible area reported by the car host.
  */
 public final class MirrorScreen extends Screen
@@ -99,46 +97,25 @@ public final class MirrorScreen extends Screen
     @NonNull
     @Override
     public Template onGetTemplate() {
-        Action panAction = new Action.Builder(Action.PAN).build();
-        ActionStrip mapStrip = new ActionStrip.Builder().addAction(panAction).build();
-        NavigationTemplate template = new NavigationTemplate.Builder()
-                .setActionStrip(emptyActionStrip())
-                .setMapActionStrip(mapStrip)
-                .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
+        // MapTemplate.Builder requires a Pane or an ItemList, but the host shows a
+        // map-only full screen when neither is set. Build with an empty list, then
+        // clear the list field so no side panel is sent to the host. Do not use
+        // NavigationTemplate: its action strip is required and always takes space.
+        MapTemplate template = new MapTemplate.Builder()
+                .setItemList(new ItemList.Builder().build())
                 .build();
-        return removeActionStrip(template);
+        return removeItemList(template);
     }
 
-    /**
-     * NavigationTemplate reserves toolbar space even when its action strip is empty.
-     * The host accepts a template with no action strip and then hides the toolbar, so
-     * clear the strip after building.
-     */
-    private static NavigationTemplate removeActionStrip(NavigationTemplate template) {
+    private static MapTemplate removeItemList(MapTemplate template) {
         try {
-            Field field = NavigationTemplate.class.getDeclaredField("mActionStrip");
+            Field field = MapTemplate.class.getDeclaredField("mItemList");
             field.setAccessible(true);
             field.set(template, null);
         } catch (Exception e) {
-            Log.w(TAG, "Could not remove action strip", e);
+            Log.w(TAG, "Could not remove item list", e);
         }
         return template;
-    }
-
-    /**
-     * NavigationTemplate requires an action strip, but we do not want any toolbar.
-     * The public ActionStrip.Builder rejects an empty strip, so use the library's
-     * empty serialization constructor instead.
-     */
-    private static ActionStrip emptyActionStrip() {
-        try {
-            Constructor<ActionStrip> constructor = ActionStrip.class.getDeclaredConstructor();
-            constructor.setAccessible(true);
-            return constructor.newInstance();
-        } catch (Exception e) {
-            Log.w(TAG, "Empty action strip unavailable; using app icon", e);
-            return new ActionStrip.Builder().addAction(Action.APP_ICON).build();
-        }
     }
 
     @Override
