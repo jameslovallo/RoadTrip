@@ -75,7 +75,7 @@ jobs:
           alias="${RELEASE_KEY_ALIAS:-}"
           if [ -z "$alias" ]; then
             alias="$(keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$STORE_PASSWORD" 2>/dev/null \
-              | awk '/PrivateKeyEntry/ {print $1; exit}')"
+              | awk -F, '/PrivateKeyEntry/ {print $1; exit}' | tr -d '[:space:]')"
           fi
           if [ -z "$alias" ]; then
             echo "No private key entry found in the release keystore." >&2
