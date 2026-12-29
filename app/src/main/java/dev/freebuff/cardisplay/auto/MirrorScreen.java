@@ -13,13 +13,13 @@ import androidx.car.app.CarContext;
 import androidx.car.app.Screen;
 import androidx.car.app.SurfaceCallback;
 import androidx.car.app.SurfaceContainer;
-import androidx.car.app.model.ItemList;
+import androidx.car.app.model.Action;
+import androidx.car.app.model.ActionStrip;
 import androidx.car.app.model.Template;
-import androidx.car.app.navigation.model.MapTemplate;
+import androidx.car.app.navigation.model.NavigationTemplate;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
-import java.lang.reflect.Field;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -28,7 +28,7 @@ import dev.freebuff.cardisplay.IVirtualDisplayService;
 import dev.freebuff.cardisplay.ShizukuManager;
 
 /**
- * MapTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
+ * NavigationTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
  * The virtual display size follows the visible area reported by the car host.
  */
 public final class MirrorScreen extends Screen
@@ -97,25 +97,12 @@ public final class MirrorScreen extends Screen
     @NonNull
     @Override
     public Template onGetTemplate() {
-        // MapTemplate.Builder requires a Pane or an ItemList, but the host shows a
-        // map-only full screen when neither is set. Build with an empty list, then
-        // clear the list field so no side panel is sent to the host. Do not use
-        // NavigationTemplate: its action strip is required and always takes space.
-        MapTemplate template = new MapTemplate.Builder()
-                .setItemList(new ItemList.Builder().build())
+        // NavigationTemplate needs a non-empty action strip. Action.PAN is dropped by
+        // the host when no pan-mode listener is set, so the strip renders nothing and
+        // takes no screen space. Without an action strip the template fails to load.
+        return new NavigationTemplate.Builder()
+                .setActionStrip(new ActionStrip.Builder().addAction(Action.PAN).build())
                 .build();
-        return removeItemList(template);
-    }
-
-    private static MapTemplate removeItemList(MapTemplate template) {
-        try {
-            Field field = MapTemplate.class.getDeclaredField("mItemList");
-            field.setAccessible(true);
-            field.set(template, null);
-        } catch (Exception e) {
-            Log.w(TAG, "Could not remove item list", e);
-        }
-        return template;
     }
 
     @Override
