@@ -15,8 +15,11 @@ import androidx.car.app.SurfaceCallback;
 import androidx.car.app.SurfaceContainer;
 import androidx.car.app.model.Action;
 import androidx.car.app.model.ActionStrip;
+import androidx.car.app.model.ItemList;
 import androidx.car.app.model.Template;
+import androidx.car.app.navigation.model.MapTemplate;
 import androidx.car.app.navigation.model.NavigationTemplate;
+import androidx.car.app.versioning.CarAppApiLevels;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
@@ -55,6 +58,7 @@ public final class MirrorScreen extends Screen
     private final Rect visibleArea = new Rect();
     private final Rect stableArea = new Rect();
     private final Rect safeArea = new Rect();
+    private final Rect viewport = new Rect();
 
     private SurfaceContainer container;
     private Surface aaSurface;
@@ -98,9 +102,17 @@ public final class MirrorScreen extends Screen
     @Override
     public Template onGetTemplate() {
         Action panAction = new Action.Builder(Action.PAN).build();
+        ActionStrip mapStrip = new ActionStrip.Builder().addAction(panAction).build();
+        if (getCarContext().getCarAppApiLevel() >= CarAppApiLevels.LEVEL_5) {
+            // MapTemplate has no required action strip, so no toolbar space is reserved.
+            return new MapTemplate.Builder()
+                    .setItemList(new ItemList.Builder().build())
+                    .setActionStrip(mapStrip)
+                    .build();
+        }
         return new NavigationTemplate.Builder()
                 .setActionStrip(emptyActionStrip())
-                .setMapActionStrip(new ActionStrip.Builder().addAction(panAction).build())
+                .setMapActionStrip(mapStrip)
                 .setPanModeListener(inPanMode -> Log.d(TAG, "Pan mode: " + inPanMode))
                 .build();
     }
@@ -219,11 +231,12 @@ public final class MirrorScreen extends Screen
         if (compositor == null || aaSurface == null) {
             return;
         }
-        // Fit the picture right away, before the display resize finishes.
-        compositor.setViewport(safeArea);
         if (safeArea.width() == displayWidth && safeArea.height() == displayHeight) {
+            applyViewport(safeArea);
             return;
         }
+        // Keep the old viewport until the display has its new size. Otherwise the
+        // picture is stretched while the resize is pending or if the resize fails.
         main.removeCallbacks(resizeRunnable);
         main.postDelayed(resizeRunnable, RESIZE_DEBOUNCE_MS);
     }
@@ -265,7 +278,7 @@ public final class MirrorScreen extends Screen
         }
 
         if (targetWidth == displayWidth && targetHeight == displayHeight) {
-            compositor.setViewport(targetArea);
+            applyViewport(targetArea);
             return;
         }
 
@@ -275,6 +288,7 @@ public final class MirrorScreen extends Screen
             return;
         }
 
+        int previousId = displayId;
         int id;
         try {
             id = service.resizeDisplay(targetWidth, targetHeight, targetDpi);
@@ -282,44 +296,82 @@ public final class MirrorScreen extends Screen
             Log.e(TAG, "Resize call failed", t);
             id = -1;
         }
-        if (id < 0) {
-            Log.e(TAG, "Resize failed; keeping old display");
-            compositor.setViewport(targetArea);
+        if (id >= 0) {
+            displayId = id;
+            displayWidth = targetWidth;
+            displayHeight = targetHeight;
+            displayDpi = targetDpi;
+            compositor.setInputSize(targetWidth, targetHeight);
+            applyViewport(targetArea);
+            dragging = false;
+            Log.i(TAG, "Resized display " + displayId + " to "
+                    + targetWidth + "x" + targetHeight + "@" + targetDpi);
+            if (displayId != previousId) {
+                launchHomeOnHelper();
+            }
             return;
         }
 
-        displayWidth = targetWidth;
-        displayHeight = targetHeight;
-        displayDpi = targetDpi;
-        dragging = false;
-        Log.i(TAG, "Resized display " + displayId + " to "
-                + targetWidth + "x" + targetHeight + "@" + targetDpi);
+        // Fallback: replace the virtual display on the same input surface.
+        Log.w(TAG, "Resize failed; recreating display");
+        try {
+            compositor.setInputSize(targetWidth, targetHeight);
+            id = service.createDisplay(compositor.getInputSurface(),
+                    targetWidth, targetHeight, targetDpi);
+        } catch (Throwable t) {
+            Log.e(TAG, "Display recreate call failed", t);
+            id = -1;
+        }
+        if (id >= 0) {
+            displayId = id;
+            displayWidth = targetWidth;
+            displayHeight = targetHeight;
+            displayDpi = targetDpi;
+            compositor.setInputSize(targetWidth, targetHeight);
+            applyViewport(targetArea);
+            dragging = false;
+            pendingAttach = false;
+            Log.i(TAG, "Recreated display " + displayId + " at "
+                    + targetWidth + "x" + targetHeight + "@" + targetDpi);
+            launchHomeOnHelper();
+            return;
+        }
+        compositor.setInputSize(displayWidth, displayHeight);
+        Log.e(TAG, "Resize and recreate failed; keeping old display");
     }
 
-    private void ensureCompositor(int width, int height, int dpi, Rect viewport) {
+    private void applyViewport(Rect area) {
+        viewport.set(area);
+        if (compositor != null) {
+            compositor.setViewport(area);
+        }
+    }
+
+    private void ensureCompositor(int width, int height, int dpi, Rect area) {
         if (compositor != null || aaSurface == null || container == null) {
             return;
         }
         try {
             compositor = new DisplayCompositor(aaSurface, container.getWidth(),
-                    container.getHeight(), width, height, viewport);
+                    container.getHeight(), width, height, area);
             displayWidth = width;
             displayHeight = height;
             displayDpi = dpi;
+            viewport.set(area);
         } catch (Throwable t) {
             compositor = null;
             Log.e(TAG, "Could not create compositor", t);
         }
     }
 
-    private void recreateCompositor(int width, int height, int dpi, Rect viewport) {
+    private void recreateCompositor(int width, int height, int dpi, Rect area) {
         if (aaSurface == null || container == null) {
             return;
         }
         DisplayCompositor next;
         try {
             next = new DisplayCompositor(aaSurface, container.getWidth(), container.getHeight(),
-                    width, height, viewport);
+                    width, height, area);
         } catch (Throwable t) {
             Log.e(TAG, "Could not rebuild compositor", t);
             return;
@@ -329,6 +381,7 @@ public final class MirrorScreen extends Screen
         displayWidth = width;
         displayHeight = height;
         displayDpi = dpi;
+        viewport.set(area);
         dragging = false;
         pendingAttach = true;
         if (old != null) {
@@ -409,6 +462,7 @@ public final class MirrorScreen extends Screen
         displayWidth = 0;
         displayHeight = 0;
         safeArea.setEmpty();
+        viewport.setEmpty();
         resetTouchState();
     }
 
@@ -460,11 +514,11 @@ public final class MirrorScreen extends Screen
             endDrag();
             return;
         }
-        if (displayWidth <= 0 || safeArea.isEmpty() || !ShizukuManager.get().isBound()) {
+        if (displayWidth <= 0 || viewport.isEmpty() || !ShizukuManager.get().isBound()) {
             return;
         }
-        float scaleX = displayWidth / (float) Math.max(1, safeArea.width());
-        float scaleY = displayHeight / (float) Math.max(1, safeArea.height());
+        float scaleX = displayWidth / (float) Math.max(1, viewport.width());
+        float scaleY = displayHeight / (float) Math.max(1, viewport.height());
         // SurfaceCallback distances have the GestureDetector sign:
         // positive distanceX means the content moved left, so the pointer moves -distanceX.
         final float deltaX = -distanceX * scaleX;
@@ -487,11 +541,11 @@ public final class MirrorScreen extends Screen
 
     @Override
     public void onFling(float velocityX, float velocityY) {
-        if (displayWidth <= 0 || safeArea.isEmpty() || !ShizukuManager.get().isBound()) {
+        if (displayWidth <= 0 || viewport.isEmpty() || !ShizukuManager.get().isBound()) {
             return;
         }
-        float scaleX = displayWidth / (float) Math.max(1, safeArea.width());
-        float scaleY = displayHeight / (float) Math.max(1, safeArea.height());
+        float scaleX = displayWidth / (float) Math.max(1, viewport.width());
+        float scaleY = displayHeight / (float) Math.max(1, viewport.height());
         final float vx = velocityX * scaleX;
         final float vy = velocityY * scaleY;
         if (Math.abs(vx) + Math.abs(vy) < 50f) {
@@ -517,7 +571,7 @@ public final class MirrorScreen extends Screen
         long now = SystemClock.uptimeMillis();
         boolean separated = now - lastScaleTime > 300L;
         lastScaleTime = now;
-        if (displayWidth <= 0 || safeArea.isEmpty() || !ShizukuManager.get().isBound()) {
+        if (displayWidth <= 0 || viewport.isEmpty() || !ShizukuManager.get().isBound()) {
             return;
         }
         boolean validFocus = focusX >= 0f && focusY >= 0f;
@@ -587,20 +641,20 @@ public final class MirrorScreen extends Screen
     }
 
     private boolean isInsideVisible(float surfaceX, float surfaceY) {
-        return !safeArea.isEmpty()
-                && surfaceX >= safeArea.left && surfaceX <= safeArea.right
-                && surfaceY >= safeArea.top && surfaceY <= safeArea.bottom;
+        return !viewport.isEmpty()
+                && surfaceX >= viewport.left && surfaceX <= viewport.right
+                && surfaceY >= viewport.top && surfaceY <= viewport.bottom;
     }
 
     private float mapX(float surfaceX) {
-        float scale = displayWidth / (float) Math.max(1, safeArea.width());
-        return clamp((surfaceX - safeArea.left) * scale, 0f,
+        float scale = displayWidth / (float) Math.max(1, viewport.width());
+        return clamp((surfaceX - viewport.left) * scale, 0f,
                 Math.max(0f, displayWidth - 1f));
     }
 
     private float mapY(float surfaceY) {
-        float scale = displayHeight / (float) Math.max(1, safeArea.height());
-        return clamp((surfaceY - safeArea.top) * scale, 0f,
+        float scale = displayHeight / (float) Math.max(1, viewport.height());
+        return clamp((surfaceY - viewport.top) * scale, 0f,
                 Math.max(0f, displayHeight - 1f));
     }
 

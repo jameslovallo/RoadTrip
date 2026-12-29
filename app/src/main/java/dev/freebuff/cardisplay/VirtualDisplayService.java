@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.Surface;
 
 import androidx.annotation.Keep;
@@ -59,6 +60,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     private Context shellContext;
     private DisplayManager displayManager;
     private VirtualDisplay virtualDisplay;
+    private Surface outputSurface;
     private int displayId = -1;
     private int width = 1;
     private int height = 1;
@@ -143,51 +145,56 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
             try {
                 ensureInitialized();
                 releaseDisplayLocked();
-                width = Math.max(1, w);
-                height = Math.max(1, h);
-                dpi = densityDpi > 0 ? densityDpi : 160;
-
-                List<Integer> attempts = new ArrayList<>();
-                int full = buildFlags();
-                attempts.add(full);
-                if ((full & FLAG_TRUSTED) != 0) {
-                    attempts.add(full & ~FLAG_TRUSTED);
-                    attempts.add(full & ~(FLAG_TRUSTED | FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP
-                            | FLAG_OWN_DISPLAY_GROUP | FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS));
-                }
-                attempts.add(FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
-                        | FLAG_SUPPORTS_TOUCH);
-
-                VirtualDisplay created = null;
-                for (int flags : attempts) {
-                    try {
-                        created = displayManager.createVirtualDisplay(
-                                DISPLAY_NAME, width, height, dpi, surface, flags);
-                        if (created != null) {
-                            Log.i(TAG, "Display flags accepted: 0x" + Integer.toHexString(flags));
-                            break;
-                        }
-                    } catch (Throwable t) {
-                        Log.w(TAG, "Display flags rejected: 0x" + Integer.toHexString(flags), t);
-                    }
-                }
-                if (created == null) {
-                    Log.e(TAG, "createVirtualDisplay returned null");
-                    return -1;
-                }
-
-                virtualDisplay = created;
-                displayId = created.getDisplay().getDisplayId();
-                inputInjector.setDisplay(displayId, width, height);
-                applyImePolicy(displayId);
-                Log.i(TAG, "Created virtual display " + displayId + " "
-                        + width + "x" + height + "@" + dpi);
-                return displayId;
+                return createDisplayLocked(surface, w, h, densityDpi);
             } catch (Throwable t) {
                 Log.e(TAG, "createDisplay failed", t);
                 return -1;
             }
         }
+    }
+
+    private int createDisplayLocked(Surface surface, int w, int h, int densityDpi) {
+        width = Math.max(1, w);
+        height = Math.max(1, h);
+        dpi = densityDpi > 0 ? densityDpi : 160;
+        outputSurface = surface;
+
+        List<Integer> attempts = new ArrayList<>();
+        int full = buildFlags();
+        attempts.add(full);
+        if ((full & FLAG_TRUSTED) != 0) {
+            attempts.add(full & ~FLAG_TRUSTED);
+            attempts.add(full & ~(FLAG_TRUSTED | FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP
+                    | FLAG_OWN_DISPLAY_GROUP | FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS));
+        }
+        attempts.add(FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
+                | FLAG_SUPPORTS_TOUCH);
+
+        VirtualDisplay created = null;
+        for (int flags : attempts) {
+            try {
+                created = displayManager.createVirtualDisplay(
+                        DISPLAY_NAME, width, height, dpi, surface, flags);
+                if (created != null) {
+                    Log.i(TAG, "Display flags accepted: 0x" + Integer.toHexString(flags));
+                    break;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Display flags rejected: 0x" + Integer.toHexString(flags), t);
+            }
+        }
+        if (created == null) {
+            Log.e(TAG, "createVirtualDisplay returned null");
+            return -1;
+        }
+
+        virtualDisplay = created;
+        displayId = created.getDisplay().getDisplayId();
+        inputInjector.setDisplay(displayId, width, height);
+        applyImePolicy(displayId);
+        Log.i(TAG, "Created virtual display " + displayId + " "
+                + width + "x" + height + "@" + dpi);
+        return displayId;
     }
 
     @Override
@@ -202,6 +209,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
                 int newDpi = densityDpi > 0 ? densityDpi : dpi;
                 virtualDisplay.resize(newWidth, newHeight, newDpi);
                 virtualDisplay.setSurface(surface);
+                outputSurface = surface;
                 width = newWidth;
                 height = newHeight;
                 dpi = newDpi;
@@ -222,22 +230,64 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
             if (virtualDisplay == null || displayId < 0) {
                 return -1;
             }
+            int newWidth = Math.max(1, w);
+            int newHeight = Math.max(1, h);
+            int newDpi = densityDpi > 0 ? densityDpi : dpi;
             try {
-                int newWidth = Math.max(1, w);
-                int newHeight = Math.max(1, h);
-                int newDpi = densityDpi > 0 ? densityDpi : dpi;
                 virtualDisplay.resize(newWidth, newHeight, newDpi);
-                width = newWidth;
-                height = newHeight;
-                dpi = newDpi;
-                inputInjector.setDisplay(displayId, width, height);
-                Log.i(TAG, "Resized display " + displayId + " to "
-                        + width + "x" + height + "@" + dpi);
-                return displayId;
+                if (waitForDisplaySizeLocked(newWidth, newHeight, 250L)) {
+                    width = newWidth;
+                    height = newHeight;
+                    dpi = newDpi;
+                    inputInjector.setDisplay(displayId, width, height);
+                    Log.i(TAG, "Resized display " + displayId + " to "
+                            + width + "x" + height + "@" + dpi);
+                    return displayId;
+                }
+                Log.w(TAG, "Display resize did not apply; recreating display");
             } catch (Throwable t) {
-                Log.e(TAG, "resizeDisplay failed", t);
+                Log.w(TAG, "Display resize failed; recreating display", t);
+            }
+
+            Surface surface = outputSurface;
+            if (surface == null || !surface.isValid()) {
+                Log.e(TAG, "Cannot recreate display: output surface is gone");
                 return -1;
             }
+            releaseDisplayLocked();
+            try {
+                ensureInitialized();
+                int id = createDisplayLocked(surface, newWidth, newHeight, newDpi);
+                if (id >= 0) {
+                    Log.i(TAG, "Recreated display " + id + " at "
+                            + newWidth + "x" + newHeight + "@" + newDpi);
+                }
+                return id;
+            } catch (Throwable t) {
+                Log.e(TAG, "Display recreate failed", t);
+                return -1;
+            }
+        }
+    }
+
+    private boolean waitForDisplaySizeLocked(int w, int h, long timeoutMs) {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        while (true) {
+            try {
+                Display display = virtualDisplay.getDisplay();
+                if (display != null) {
+                    Display.Mode mode = display.getMode();
+                    if (mode != null && mode.getPhysicalWidth() == w
+                            && mode.getPhysicalHeight() == h) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                return false;
+            }
+            SystemClock.sleep(20L);
         }
     }
 
@@ -245,6 +295,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     public void releaseDisplay() {
         synchronized (lock) {
             releaseDisplayLocked();
+            outputSurface = null;
         }
     }
 

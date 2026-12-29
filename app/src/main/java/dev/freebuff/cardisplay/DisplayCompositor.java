@@ -52,8 +52,8 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
     private final Surface outputSurface;
     private final int outputWidth;
     private final int outputHeight;
-    private final int inputWidth;
-    private final int inputHeight;
+    private int inputWidth;
+    private int inputHeight;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
     private final CountDownLatch ready = new CountDownLatch(1);
@@ -95,6 +95,19 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
 
     public Surface getInputSurface() {
         return inputSurface;
+    }
+
+    /** Updates the buffer size of the virtual display output surface after a resize. */
+    public void setInputSize(int width, int height) {
+        int safeWidth = Math.max(1, width);
+        int safeHeight = Math.max(1, height);
+        synchronized (lock) {
+            inputWidth = safeWidth;
+            inputHeight = safeHeight;
+            if (surfaceTexture != null) {
+                surfaceTexture.setDefaultBufferSize(safeWidth, safeHeight);
+            }
+        }
     }
 
     public void setViewport(Rect rect) {
@@ -223,8 +236,14 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
                     GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
+            int textureWidth;
+            int textureHeight;
+            synchronized (lock) {
+                textureWidth = inputWidth;
+                textureHeight = inputHeight;
+            }
             texture = new SurfaceTexture(textureId);
-            texture.setDefaultBufferSize(inputWidth, inputHeight);
+            texture.setDefaultBufferSize(textureWidth, textureHeight);
             texture.setOnFrameAvailableListener(this, mainHandler);
             textureSurface = new Surface(texture);
 
