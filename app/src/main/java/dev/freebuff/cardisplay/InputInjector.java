@@ -1,5 +1,6 @@
 package dev.freebuff.cardisplay;
 
+import android.annotation.SuppressLint;
 import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -14,6 +15,8 @@ import java.lang.reflect.Method;
  * Injects touchscreen events into one display using hidden InputManager APIs.
  * Runs inside the shell-UID helper process.
  */
+// The shell-UID helper is exempt from the targetSdk 35 hidden-API reflection block.
+@SuppressLint("BlockedPrivateApi")
 final class InputInjector {
     private static final String TAG = "VdInputInjector";
     private static final int INJECT_MODE_ASYNC = 0;
