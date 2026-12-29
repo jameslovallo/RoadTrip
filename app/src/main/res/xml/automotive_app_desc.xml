@@ -2,4 +2,6 @@
 <automotiveApp>
     <!-- Navigation template with a drawing surface. -->
     <uses name="template" />
+    <!-- MediaBrowserService + MediaSession for system audio. -->
+    <uses name="media" />
 </automotiveApp>
