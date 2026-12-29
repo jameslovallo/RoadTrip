@@ -87,8 +87,8 @@ keystore.
 ## Use
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
-2. Tap **Grant Shizuku** and approve the Shizuku dialog. Tap **Bind helper** if it did not
-   bind automatically. The status card should show **Shell helper: Connected**.
+2. On the **Permissions** card, tap the Shizuku button and approve the dialog. The helper
+   binds automatically. Grant audio permission if asked. The card hides when both are done.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -105,17 +105,18 @@ keystore.
    the compositor viewport updates immediately and the virtual display is resized after the
    debounce. The display orientation is fixed to the host; portrait-only apps are letterboxed.
 6. Audio:
-   - In the phone app, tap **Allow audio capture**, allow `RECORD_AUDIO` (and notifications on
-     Android 13+), then allow screen capture. Screen capture is used only to authorize audio
-     capture. On Android 14+, choose the whole screen if the dialog offers a single-app option.
+   - In the phone app, tap **Forward audio** and choose **All apps** or one app in the list.
+   - Allow `RECORD_AUDIO` (and notifications on Android 13+) and screen capture when asked.
+     Screen capture is used only to authorize audio capture.
+   - Choosing one app also launches that app on the virtual display.
    - The foreground service captures audio from other apps with usages `media`, `game`, and
-     `unknown`, excluding this app's own UID, and plays it through `AudioTrack`. It does not
+     `unknown` (or only the chosen app's UID), and plays it through `AudioTrack`. It does not
      request audio focus, so the source apps keep playing while they are mirrored.
    - In Android Auto, open the **RoadTrip** media app. The active session is titled
      **System audio** and supports play, pause, and stop. Android Auto routes the media stream.
-   - Tap **Stop audio capture** in the phone app to stop.
+   - Tap **Stop audio** in the phone app to stop.
 7. Launching another app on the virtual display: while the Android Auto session is active,
-   enter a package name in the phone app and tap **Launch on virtual display**.
+   tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 
 ## Architecture
 

@@ -6,8 +6,6 @@ import android.content.pm.PackageManager
 import dev.freebuff.cardisplay.ShizukuManager
 import dev.freebuff.cardisplay.audio.AudioMirrorService
 
-internal const val DEFAULT_PACKAGE = "com.android.settings"
-
 internal data class RoadTripStatus(
     val shizukuAlive: Boolean = false,
     val shizukuPermission: Boolean = false,

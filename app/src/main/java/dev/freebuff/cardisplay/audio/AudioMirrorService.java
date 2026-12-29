@@ -54,6 +54,7 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             "dev.freebuff.cardisplay.action.STOP_AUDIO";
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
+    public static final String EXTRA_TARGET_UID = "targetUid";
 
     private static final String CHANNEL_ID = "audio_mirror";
     private static final int NOTIFICATION_ID = 4102;
@@ -175,9 +176,10 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             startForegroundForCapture();
             if (!capturing) {
                 int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+                int targetUid = intent.getIntExtra(EXTRA_TARGET_UID, -1);
                 Intent data = intent.getParcelableExtra(EXTRA_RESULT_DATA);
                 if (data != null) {
-                    startCapture(resultCode, data);
+                    startCapture(resultCode, data, targetUid);
                 } else {
                     Log.e(TAG, "Missing MediaProjection result data");
                     stopForeground(STOP_FOREGROUND_REMOVE);
@@ -206,7 +208,7 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
                         | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
     }
 
-    private void startCapture(int resultCode, Intent data) {
+    private void startCapture(int resultCode, Intent data, int targetUid) {
         if (capturing) {
             return;
         }
@@ -223,13 +225,20 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             mediaProjection = projection;
             projection.registerCallback(projectionCallback, new Handler(Looper.getMainLooper()));
 
-            AudioPlaybackCaptureConfiguration captureConfig =
-                    new AudioPlaybackCaptureConfiguration.Builder(projection)
-                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                            .excludeUid(Process.myUid())
-                            .build();
+            AudioPlaybackCaptureConfiguration.Builder captureBuilder =
+                    new AudioPlaybackCaptureConfiguration.Builder(projection);
+            if (targetUid >= 0) {
+                // Single app: match only this UID. Excluding a UID cannot be combined
+                // with matching a UID in the capture configuration.
+                captureBuilder.addMatchingUid(targetUid);
+            } else {
+                captureBuilder
+                        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                        .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                        .excludeUid(Process.myUid());
+            }
+            AudioPlaybackCaptureConfiguration captureConfig = captureBuilder.build();
 
             final int sampleRate = 48000;
             AudioFormat recordFormat = new AudioFormat.Builder()
@@ -285,7 +294,8 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             audioThread.start();
             updateMediaMetadata();
             updatePlaybackState();
-            Log.i(TAG, "Audio capture started: " + sampleRate + " Hz stereo");
+            Log.i(TAG, "Audio capture started: " + sampleRate + " Hz stereo, targetUid="
+                    + targetUid);
         } catch (Throwable t) {
             Log.e(TAG, "startCapture failed", t);
             stopCapture();
