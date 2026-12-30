@@ -529,6 +529,16 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     }
 
     @Override
+    public boolean trackpadDown() {
+        return inputInjector.trackpadDown();
+    }
+
+    @Override
+    public boolean trackpadUp() {
+        return inputInjector.trackpadUp();
+    }
+
+    @Override
     public boolean trackpadScroll(float dx, float dy) {
         return inputInjector.trackpadScroll(dx, dy);
     }

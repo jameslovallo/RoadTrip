@@ -48,6 +48,8 @@ internal fun RoadTripScreen(
     onAndroidBack: () -> Unit,
     onTrackpadMove: (Float, Float) -> Unit,
     onTrackpadClick: () -> Unit,
+    onTrackpadDown: () -> Unit,
+    onTrackpadUp: () -> Unit,
     onTrackpadScroll: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -58,6 +60,8 @@ internal fun RoadTripScreen(
             onBack = onExitTrackpad,
             onMove = onTrackpadMove,
             onClick = onTrackpadClick,
+            onDown = onTrackpadDown,
+            onUp = onTrackpadUp,
             onScroll = onTrackpadScroll,
             onAndroidBack = onAndroidBack,
             modifier = modifier,

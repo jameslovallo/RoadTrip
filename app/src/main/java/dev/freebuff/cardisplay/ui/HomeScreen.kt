@@ -34,6 +34,8 @@ private sealed interface TrackpadEvent {
     data class Move(val dx: Float, val dy: Float) : TrackpadEvent
     object Click : TrackpadEvent
     data class Scroll(val dx: Float, val dy: Float) : TrackpadEvent
+    object Down : TrackpadEvent
+    object Up : TrackpadEvent
     object Back : TrackpadEvent
     object Show : TrackpadEvent
     object Hide : TrackpadEvent
@@ -92,6 +94,15 @@ fun RoadTripApp() {
     LaunchedEffect(Unit) {
         for (event in inputEvents) {
             if (event is TrackpadEvent.Hide) {
+                val service = ShizukuManager.get().service
+                if (service != null) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            service.trackpadUp()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
                 TrackpadCursorState.hide()
                 continue
             }
@@ -106,6 +117,8 @@ fun RoadTripApp() {
                             }
                         }
                         TrackpadEvent.Click -> service.trackpadClick()
+                        TrackpadEvent.Down -> service.trackpadDown()
+                        TrackpadEvent.Up -> service.trackpadUp()
                         TrackpadEvent.Back -> service.pressBack()
                         is TrackpadEvent.Scroll -> service.trackpadScroll(event.dx, event.dy)
                         TrackpadEvent.Show -> {
@@ -320,10 +333,15 @@ fun RoadTripApp() {
         },
         onLaunch = { launchOnDisplay(it) },
         onToggleFavorite = { toggleFavorite(it) },
-        onExitTrackpad = { activeAppPackage = null },
+        onExitTrackpad = {
+            inputEvents.trySend(TrackpadEvent.Up)
+            activeAppPackage = null
+        },
         onAndroidBack = { inputEvents.trySend(TrackpadEvent.Back) },
         onTrackpadMove = { dx, dy -> inputEvents.trySend(TrackpadEvent.Move(dx, dy)) },
         onTrackpadClick = { inputEvents.trySend(TrackpadEvent.Click) },
+        onTrackpadDown = { inputEvents.trySend(TrackpadEvent.Down) },
+        onTrackpadUp = { inputEvents.trySend(TrackpadEvent.Up) },
         onTrackpadScroll = { dx, dy -> inputEvents.trySend(TrackpadEvent.Scroll(dx, dy)) },
     )
 }

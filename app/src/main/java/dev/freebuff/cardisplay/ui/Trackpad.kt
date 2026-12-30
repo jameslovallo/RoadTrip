@@ -5,6 +5,7 @@
 
 package dev.freebuff.cardisplay.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -34,6 +35,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,7 +44,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private const val HOLD_DELAY_MS = 400L
+private const val POINTER_SMOOTHING = 0.6f
+private const val POINTER_MIN_STEP = 1.5f
+
+private class HoldState {
+    @Volatile var moved = false
+    @Volatile var held = false
+    @Volatile var scrolling = false
+    var job: Job? = null
+}
 
 /** Phone trackpad for the active app on the virtual display. */
 @Composable
@@ -50,10 +67,13 @@ internal fun TrackpadScreen(
     onBack: () -> Unit,
     onMove: (Float, Float) -> Unit,
     onClick: () -> Unit,
+    onDown: () -> Unit,
+    onUp: () -> Unit,
     onScroll: (Float, Float) -> Unit,
     onAndroidBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    BackHandler(onBack = onBack)
     val safePadding = rememberSafeAreaPadding()
     Box(
         modifier = modifier
@@ -105,6 +125,8 @@ internal fun TrackpadScreen(
                         .fillMaxHeight(),
                     onMove = onMove,
                     onClick = onClick,
+                    onDown = onDown,
+                    onUp = onUp,
                     onScroll = onScroll,
                 )
                 TrackpadSideColumn(
@@ -169,12 +191,31 @@ private fun TrackpadSideColumn(
 private fun TrackpadSurface(
     onMove: (Float, Float) -> Unit,
     onClick: () -> Unit,
+    onDown: () -> Unit,
+    onUp: () -> Unit,
     onScroll: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnDown by rememberUpdatedState(onDown)
+    val currentOnUp by rememberUpdatedState(onUp)
     val currentOnScroll by rememberUpdatedState(onScroll)
+    val scope = rememberCoroutineScope()
+    val hold = remember { HoldState() }
+    fun cancelHold() {
+        hold.job?.cancel()
+    }
+    fun startHold() {
+        cancelHold()
+        hold.job = scope.launch {
+            delay(HOLD_DELAY_MS)
+            if (!hold.moved && !hold.held && !hold.scrolling) {
+                hold.held = true
+                currentOnDown()
+            }
+        }
+    }
     val shape = MaterialTheme.shapes.extraLarge
     Box(
         modifier = modifier
@@ -186,12 +227,21 @@ private fun TrackpadSurface(
                 val height = size.height.toFloat().coerceAtLeast(1f)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalMove = 0f
-                    var moved = false
+                    hold.moved = false
+                    hold.held = false
+                    hold.scrolling = false
+                    startHold()
+                    var scrolling = false
                     var lastCount = 1
                     var lastCx = 0f
                     var lastCy = 0f
                     var hasCentroid = false
+                    var filteredX = down.position.x
+                    var filteredY = down.position.y
+                    var prevFilteredX = filteredX
+                    var prevFilteredY = filteredY
+                    var pendingX = 0f
+                    var pendingY = 0f
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
@@ -200,7 +250,16 @@ private fun TrackpadSurface(
                         }
                         val count = pressed.size
                         if (count >= 2) {
-                            moved = true
+                            if (hold.held) {
+                                hold.held = false
+                                currentOnUp()
+                            }
+                            cancelHold()
+                            if (!scrolling) {
+                                scrolling = true
+                                hold.scrolling = true
+                                hold.moved = true
+                            }
                             var sumX = 0f
                             var sumY = 0f
                             for (change in pressed) {
@@ -221,25 +280,53 @@ private fun TrackpadSurface(
                             lastCount = count
                             hasCentroid = true
                             event.changes.forEach { it.consume() }
-                        } else {
-                            val change = pressed[0]
-                            val dx = change.position.x - change.previousPosition.x
-                            val dy = change.position.y - change.previousPosition.y
+                        } else if (scrolling) {
+                            // Keep scrolling until every finger lifts.
                             lastCount = count
                             hasCentroid = false
-                            if (dx != 0f || dy != 0f) {
-                                totalMove += abs(dx) + abs(dy)
-                                if (!moved && totalMove > slop) {
-                                    moved = true
+                            event.changes.forEach { it.consume() }
+                        } else {
+                            val change = pressed[0]
+                            if (!hold.moved && !hold.held) {
+                                val total = abs(change.position.x - down.position.x) +
+                                    abs(change.position.y - down.position.y)
+                                if (total <= slop) {
+                                    continue
                                 }
-                                if (moved) {
-                                    currentOnMove(dx / width, dy / height)
-                                    change.consume()
+                                hold.moved = true
+                                cancelHold()
+                                filteredX = change.previousPosition.x
+                                filteredY = change.previousPosition.y
+                                prevFilteredX = filteredX
+                                prevFilteredY = filteredY
+                            }
+                            val rawDx = change.position.x - change.previousPosition.x
+                            val rawDy = change.position.y - change.previousPosition.y
+                            if (rawDx != 0f || rawDy != 0f) {
+                                filteredX += (change.position.x - filteredX) * POINTER_SMOOTHING
+                                filteredY += (change.position.y - filteredY) * POINTER_SMOOTHING
+                                pendingX += filteredX - prevFilteredX
+                                pendingY += filteredY - prevFilteredY
+                                prevFilteredX = filteredX
+                                prevFilteredY = filteredY
+                                if (abs(pendingX) + abs(pendingY) >= POINTER_MIN_STEP) {
+                                    // Both axes use the trackpad width as the unit.
+                                    currentOnMove(pendingX / width, pendingY / width)
+                                    pendingX = 0f
+                                    pendingY = 0f
                                 }
                             }
+                            change.consume()
                         }
                     }
-                    if (!moved) {
+                    cancelHold()
+                    if (!scrolling && (pendingX != 0f || pendingY != 0f)) {
+                        currentOnMove(pendingX / width, pendingY / width)
+                    }
+                    if (hold.held) {
+                        hold.held = false
+                        currentOnUp()
+                    } else if (!hold.moved) {
                         currentOnClick()
                     }
                 }

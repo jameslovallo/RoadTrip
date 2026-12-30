@@ -109,9 +109,12 @@ release. Uninstall the old app first, or add the release keystore.
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 7. Trackpad: after the app opens on the virtual display, the phone shows a trackpad.
    Drag with one finger to move the pointer on the virtual display. The pointer on the car
-   screen is the AOSP pointer arrow. Tap to click. Drag with two fingers to scroll, or drag
-   the rounded scroll bar beside the trackpad. Tap the Android back button below the scroll
-   bar to send Back to the virtual display. Use the top bar arrow to return to the app list.
+   screen is the AOSP pointer arrow. Tap to click. Press and hold a finger for 400 ms to
+   hold the pointer button; keep holding to open a context menu, or drag to drag. Lift the
+   finger to release. Drag with two fingers to scroll, or drag the rounded scroll bar beside
+   the trackpad. Tap the Android back button below the scroll bar to send Back to the
+   virtual display. Use the top bar arrow or the system back gesture to return to the app
+   list.
 8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
    the phone's main screen, not on the virtual display. Keep the phone unlocked so the
    keyboard can show.

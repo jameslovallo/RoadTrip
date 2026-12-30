@@ -34,6 +34,8 @@ final class InputInjector {
     private int displayHeight = 1;
     private float cursorX;
     private float cursorY;
+    private boolean buttonDown;
+    private long buttonDownTime;
 
     private boolean streamDown;
     private long streamDownTime;
@@ -120,6 +122,7 @@ final class InputInjector {
             if (displayId >= 0) {
                 finalizePinchLocked();
                 finishStreamLocked();
+                releaseButtonLocked();
             }
             boolean sameDisplay = displayId == id && displayWidth > 0 && displayHeight > 0;
             float oldCursorX = cursorX;
@@ -144,6 +147,7 @@ final class InputInjector {
         synchronized (lock) {
             finalizePinchLocked();
             finishStreamLocked();
+            releaseButtonLocked();
             timerHandler.removeCallbacks(pinchFinalizeRunnable);
             displayId = -1;
         }
@@ -153,6 +157,7 @@ final class InputInjector {
         synchronized (lock) {
             finalizePinchLocked();
             finishStreamLocked();
+            releaseButtonLocked();
             timerHandler.removeCallbacks(pinchFinalizeRunnable);
             displayId = -1;
         }
@@ -217,7 +222,8 @@ final class InputInjector {
     }
 
     /**
-     * Moves a mouse pointer on the virtual display. Deltas are fractions of its size.
+     * Moves a mouse pointer on the virtual display. Both deltas use the display width
+     * as the unit, so equal finger motion moves the pointer equally on both axes.
      * Returns the new pointer position as {x, y} fractions of the display, or an empty
      * array when injection fails.
      */
@@ -230,10 +236,14 @@ final class InputInjector {
             if (streamDown) {
                 finishStreamLocked();
             }
-            cursorX = clamp(cursorX + dxFraction * displayWidth, 0f, displayWidth - 1f);
-            cursorY = clamp(cursorY + dyFraction * displayHeight, 0f, displayHeight - 1f);
+            float step = Math.max(1f, displayWidth);
+            cursorX = clamp(cursorX + dxFraction * step, 0f, displayWidth - 1f);
+            cursorY = clamp(cursorY + dyFraction * step, 0f, displayHeight - 1f);
             long now = SystemClock.uptimeMillis();
-            boolean ok = sendMouseLocked(MotionEvent.ACTION_HOVER_MOVE, now, now, 0, 0, 0f, 0f);
+            int action = buttonDown ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_HOVER_MOVE;
+            long downTime = buttonDown ? buttonDownTime : now;
+            int buttonState = buttonDown ? MotionEvent.BUTTON_PRIMARY : 0;
+            boolean ok = sendMouseLocked(action, downTime, now, buttonState, 0, 0f, 0f);
             return ok ? cursorFractionLocked() : new float[0];
         }
     }
@@ -264,6 +274,9 @@ final class InputInjector {
             if (streamDown) {
                 finishStreamLocked();
             }
+            if (buttonDown) {
+                releaseButtonLocked();
+            }
             long downTime = SystemClock.uptimeMillis();
             long now = downTime;
             boolean ok = sendMouseLocked(MotionEvent.ACTION_DOWN, downTime, now,
@@ -283,6 +296,65 @@ final class InputInjector {
             Log.d(TAG, "trackpadClick " + cursorX + "," + cursorY + " -> " + ok);
             return ok;
         }
+    }
+
+    /** Presses and holds the primary mouse button at the pointer position. */
+    boolean trackpadDown() {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return false;
+            }
+            finalizePinchLocked();
+            if (streamDown) {
+                finishStreamLocked();
+            }
+            if (buttonDown) {
+                return true;
+            }
+            long now = SystemClock.uptimeMillis();
+            boolean ok = sendMouseLocked(MotionEvent.ACTION_DOWN, now, now,
+                    MotionEvent.BUTTON_PRIMARY, 0, 0f, 0f);
+            if (ok) {
+                ok = sendMouseLocked(MotionEvent.ACTION_BUTTON_PRESS, now, now,
+                        MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_PRIMARY, 0f, 0f);
+            }
+            if (ok) {
+                buttonDown = true;
+                buttonDownTime = now;
+            }
+            Log.d(TAG, "trackpadDown " + cursorX + "," + cursorY + " -> " + ok);
+            return ok;
+        }
+    }
+
+    /** Releases the held primary mouse button. */
+    boolean trackpadUp() {
+        synchronized (lock) {
+            if (!buttonDown) {
+                return false;
+            }
+            boolean ok = releaseButtonLocked();
+            Log.d(TAG, "trackpadUp " + cursorX + "," + cursorY + " -> " + ok);
+            return ok;
+        }
+    }
+
+    private boolean releaseButtonLocked() {
+        if (!buttonDown) {
+            return true;
+        }
+        buttonDown = false;
+        if (displayId < 0) {
+            return false;
+        }
+        long downTime = buttonDownTime;
+        long now = SystemClock.uptimeMillis();
+        boolean ok = sendMouseLocked(MotionEvent.ACTION_BUTTON_RELEASE, downTime, now,
+                0, MotionEvent.BUTTON_PRIMARY, 0f, 0f);
+        if (ok) {
+            ok = sendMouseLocked(MotionEvent.ACTION_UP, downTime, now, 0, 0, 0f, 0f);
+        }
+        return ok;
     }
 
     /** Scrolls at the mouse pointer position. Deltas are fractions of the display size. */
@@ -315,6 +387,9 @@ final class InputInjector {
             finalizePinchLocked();
             if (streamDown) {
                 finishStreamLocked();
+            }
+            if (buttonDown) {
+                releaseButtonLocked();
             }
             long downTime = SystemClock.uptimeMillis();
             boolean ok = sendKeyLocked(KeyEvent.ACTION_DOWN, downTime, downTime);

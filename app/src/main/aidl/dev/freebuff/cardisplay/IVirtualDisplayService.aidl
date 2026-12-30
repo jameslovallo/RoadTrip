@@ -29,4 +29,7 @@ interface IVirtualDisplayService {
     float[] getCursorPosition();
 
     void destroy();
+
+    boolean trackpadDown();
+    boolean trackpadUp();
 }
