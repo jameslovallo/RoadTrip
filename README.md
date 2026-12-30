@@ -104,12 +104,16 @@ release. Uninstall the old app first, or add the release keystore.
    overlays, bars), the compositor viewport updates immediately and the virtual display is
    resized after the debounce. The display orientation is fixed to the host; portrait-only
    apps are letterboxed. While the mirror surface is active, RoadTrip holds a screen-bright
-   wake lock so the phone stays awake and the virtual display does not blank out.
+   wake lock for the phone display. The Shizuku helper also holds a wake lock tied to the
+   virtual display ID. On Android 16+, the virtual display has its own power group, so a
+   default wake lock does not keep it on; the display-scoped wake lock stops it from
+   sleeping after the screen timeout.
 6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 7. Trackpad: after the app opens on the virtual display, the phone shows a trackpad.
    Drag with one finger to move the pointer on the virtual display. The pointer on the car
-   screen is the AOSP pointer arrow. Tap to click. Press and hold a finger for 400 ms to
+   screen is the AOSP pointer arrow. It fades out 1.5 s after it stops moving and comes
+   back on the next move or click. Tap to click. Press and hold a finger for 400 ms to
    hold the pointer button; keep holding to open a context menu, or drag to drag. Lift the
    finger to release. Drag with two fingers to scroll, or drag the rounded scroll bar beside
    the trackpad. Tap the Android back button below the scroll bar to send Back to the
@@ -118,6 +122,14 @@ release. Uninstall the old app first, or add the release keystore.
 8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
    the phone's main screen, not on the virtual display. Keep the phone unlocked so the
    keyboard can show.
+
+## Audio
+
+Audio from apps on the virtual display plays through the phone's normal media output.
+RoadTrip does not capture or forward audio. Browsers keep media playing in the background
+when a display sleeps. Stremio pauses when its player screen stops, unless **Play in
+Background** is enabled in Stremio's settings. With the display wake lock the virtual
+display stays on, so playback continues.
 
 ## Architecture
 

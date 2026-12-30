@@ -11,6 +11,7 @@ import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
@@ -29,6 +30,9 @@ import java.util.concurrent.TimeUnit;
  */
 public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableListener {
     private static final String TAG = "DisplayCompositor";
+    private static final long CURSOR_IDLE_DELAY_MS = 1500L;
+    private static final long CURSOR_FADE_MS = 300L;
+    private static final long CURSOR_FRAME_MS = 16L;
 
     private static final String VERTEX_SHADER =
             "attribute vec4 aPosition;\n"
@@ -71,6 +75,8 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
     private float cursorY = 0.5f;
     private float cursorSize = 24f;
     private boolean cursorDirty = true;
+    private long cursorLastActivity;
+    private float cursorAlpha;
     private volatile String initError;
 
     public DisplayCompositor(Surface outputSurface, int outputWidth, int outputHeight,
@@ -145,14 +151,25 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
         float safeX = clamp01(xFraction);
         float safeY = clamp01(yFraction);
         synchronized (lock) {
-            if (cursorVisible == visible
-                    && Math.abs(cursorX - safeX) < 0.0001f
-                    && Math.abs(cursorY - safeY) < 0.0001f) {
-                return;
-            }
+            boolean changed = cursorVisible != visible
+                    || Math.abs(cursorX - safeX) >= 0.0001f
+                    || Math.abs(cursorY - safeY) >= 0.0001f;
+            boolean faded = cursorAlpha < 1f;
             cursorVisible = visible;
             cursorX = safeX;
             cursorY = safeY;
+            if (visible) {
+                cursorLastActivity = SystemClock.uptimeMillis();
+                cursorAlpha = 1f;
+                if (!changed && !faded) {
+                    return;
+                }
+            } else {
+                if (!changed) {
+                    return;
+                }
+                cursorAlpha = 0f;
+            }
             cursorDirty = true;
             lock.notifyAll();
         }
@@ -331,17 +348,54 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 float cursorXNow;
                 float cursorYNow;
                 float cursorSizeNow;
+                float cursorAlphaNow;
                 int cursorInputWidth;
                 int cursorInputHeight;
                 synchronized (lock) {
-                    while (running && !frameAvailable && !viewportDirty && !cursorDirty) {
-                        lock.wait(500L);
+                    while (true) {
+                        if (!running) {
+                            break;
+                        }
+                        if (frameAvailable || viewportDirty || cursorDirty) {
+                            break;
+                        }
+                        long now = SystemClock.uptimeMillis();
+                        long waitMs = 500L;
+                        boolean fadeDue = false;
+                        if (cursorVisible) {
+                            long idle = now - cursorLastActivity;
+                            if (idle < CURSOR_IDLE_DELAY_MS) {
+                                waitMs = Math.min(waitMs,
+                                        CURSOR_IDLE_DELAY_MS - idle + 1L);
+                            } else if (cursorAlpha > 0f) {
+                                waitMs = Math.min(waitMs, CURSOR_FRAME_MS);
+                                fadeDue = true;
+                            }
+                        }
+                        lock.wait(waitMs);
+                        if (fadeDue) {
+                            break;
+                        }
                     }
                     if (!running) {
                         break;
                     }
+                    long now = SystemClock.uptimeMillis();
+                    float alpha = 0f;
+                    if (cursorVisible) {
+                        long idle = now - cursorLastActivity;
+                        if (idle <= CURSOR_IDLE_DELAY_MS) {
+                            alpha = 1f;
+                        } else {
+                            long fading = idle - CURSOR_IDLE_DELAY_MS;
+                            alpha = Math.max(0f, 1f - fading / (float) CURSOR_FADE_MS);
+                        }
+                    }
+                    boolean alphaChanged = Math.abs(alpha - cursorAlpha) > 0.001f;
+                    cursorAlpha = alpha;
+                    cursorAlphaNow = alpha;
                     newFrame = frameAvailable;
-                    redraw = newFrame || viewportDirty || cursorDirty;
+                    redraw = newFrame || viewportDirty || cursorDirty || alphaChanged;
                     frameAvailable = false;
                     viewportDirty = false;
                     cursorDirty = false;
@@ -391,11 +445,11 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     GLES20.glDisableVertexAttribArray(positionLocation);
                     GLES20.glDisableVertexAttribArray(texCoordLocation);
                     GLES20.glUseProgram(0);
-                    if (cursorRenderer != null && cursorVisibleNow) {
+                    if (cursorRenderer != null && cursorVisibleNow && cursorAlphaNow > 0.001f) {
                         // The GL viewport is the display area, so the pointer clips to it.
                         cursorRenderer.draw(drawRect.width(), drawRect.height(),
                                 cursorInputWidth, cursorInputHeight,
-                                cursorXNow, cursorYNow, cursorSizeNow);
+                                cursorXNow, cursorYNow, cursorSizeNow, cursorAlphaNow);
                     }
                 }
 

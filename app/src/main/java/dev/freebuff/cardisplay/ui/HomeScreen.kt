@@ -116,8 +116,14 @@ fun RoadTripApp() {
                                 TrackpadCursorState.show(position[0], position[1])
                             }
                         }
-                        TrackpadEvent.Click -> service.trackpadClick()
-                        TrackpadEvent.Down -> service.trackpadDown()
+                        TrackpadEvent.Click -> {
+                            service.trackpadClick()
+                            TrackpadCursorState.wake()
+                        }
+                        TrackpadEvent.Down -> {
+                            service.trackpadDown()
+                            TrackpadCursorState.wake()
+                        }
                         TrackpadEvent.Up -> service.trackpadUp()
                         TrackpadEvent.Back -> service.pressBack()
                         is TrackpadEvent.Scroll -> service.trackpadScroll(event.dx, event.dy)

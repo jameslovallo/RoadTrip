@@ -8,6 +8,7 @@ import android.hardware.display.VirtualDisplay;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
@@ -59,6 +60,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     private Context shellContext;
     private DisplayManager displayManager;
     private VirtualDisplay virtualDisplay;
+    private PowerManager.WakeLock displayWakeLock;
     private Surface outputSurface;
     private int displayId = -1;
     private int width = 1;
@@ -190,6 +192,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
         displayId = created.getDisplay().getDisplayId();
         inputInjector.setDisplay(displayId, width, height);
         applyImePolicy(displayId);
+        acquireDisplayWakeLockLocked(displayId);
         Log.i(TAG, "Created virtual display " + displayId + " "
                 + width + "x" + height + "@" + dpi);
         return displayId;
@@ -299,6 +302,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
 
     private void releaseDisplayLocked() {
         inputInjector.clearDisplay();
+        releaseDisplayWakeLockLocked();
         if (virtualDisplay != null) {
             try {
                 virtualDisplay.setSurface(null);
@@ -453,6 +457,55 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     private int currentDisplayId() {
         synchronized (lock) {
             return displayId;
+        }
+    }
+
+    /**
+     * Keeps the virtual display awake. The display has its own display group, so on
+     * Android 16+ the default wake lock (tied to the phone display group) does not
+     * keep it on, and its power group sleeps after the screen timeout. A wake lock
+     * tied to this display ID holds the virtual display's power group awake.
+     */
+    private void acquireDisplayWakeLockLocked(int id) {
+        releaseDisplayWakeLockLocked();
+        try {
+            PowerManager powerManager =
+                    (PowerManager) shellContext.getSystemService(Context.POWER_SERVICE);
+            if (powerManager == null) {
+                Log.w(TAG, "PowerManager unavailable for display wake lock");
+                return;
+            }
+            Method newWakeLock = PowerManager.class.getMethod(
+                    "newWakeLock", int.class, String.class, int.class);
+            PowerManager.WakeLock lock = (PowerManager.WakeLock) newWakeLock.invoke(
+                    powerManager, PowerManager.SCREEN_BRIGHT_WAKE_LOCK,
+                    "RoadTrip:virtual-display", id);
+            if (lock == null) {
+                Log.w(TAG, "Display wake lock returned null");
+                return;
+            }
+            lock.setReferenceCounted(false);
+            lock.acquire();
+            displayWakeLock = lock;
+            Log.i(TAG, "Display wake lock acquired for display " + id);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not acquire display wake lock", t);
+        }
+    }
+
+    private void releaseDisplayWakeLockLocked() {
+        PowerManager.WakeLock lock = displayWakeLock;
+        displayWakeLock = null;
+        if (lock == null) {
+            return;
+        }
+        try {
+            if (lock.isHeld()) {
+                lock.release();
+                Log.i(TAG, "Display wake lock released");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Display wake lock release failed", t);
         }
     }
 

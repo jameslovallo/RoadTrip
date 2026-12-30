@@ -48,6 +48,23 @@ public final class TrackpadCursorState {
         }
     }
 
+    /** Resets the pointer fade timer and shows the pointer at its current position. */
+    public static void wake() {
+        Listener currentListener;
+        boolean currentVisible;
+        float currentX;
+        float currentY;
+        synchronized (LOCK) {
+            currentVisible = visible;
+            currentX = xFraction;
+            currentY = yFraction;
+            currentListener = listener;
+        }
+        if (currentVisible && currentListener != null) {
+            currentListener.onCursorChanged(true, currentX, currentY);
+        }
+    }
+
     public static void hide() {
         Listener currentListener;
         float currentX;

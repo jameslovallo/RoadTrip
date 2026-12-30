@@ -29,9 +29,10 @@ final class CursorRenderer {
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n"
                     + "uniform sampler2D sTexture;\n"
+                    + "uniform float uAlpha;\n"
                     + "varying vec2 vTexCoord;\n"
                     + "void main() {\n"
-                    + "    gl_FragColor = texture2D(sTexture, vTexCoord);\n"
+                    + "    gl_FragColor = texture2D(sTexture, vTexCoord) * uAlpha;\n"
                     + "}\n";
 
     private static final float DESIGN_SIZE = 24f;
@@ -64,6 +65,7 @@ final class CursorRenderer {
     private final int positionLocation;
     private final int texCoordLocation;
     private final int textureLocation;
+    private final int alphaLocation;
     private final FloatBuffer positions = floatBuffer(new float[8]);
 
     CursorRenderer() {
@@ -88,6 +90,7 @@ final class CursorRenderer {
         positionLocation = GLES20.glGetAttribLocation(program, "aPosition");
         texCoordLocation = GLES20.glGetAttribLocation(program, "aTexCoord");
         textureLocation = GLES20.glGetUniformLocation(program, "sTexture");
+        alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha");
 
         int[] textures = new int[1];
         GLES20.glGenTextures(1, textures, 0);
@@ -116,8 +119,9 @@ final class CursorRenderer {
      * virtual display. The caller sets the GL viewport to the display area first.
      */
     void draw(int viewportWidth, int viewportHeight, int inputWidth, int inputHeight,
-            float xFraction, float yFraction, float sizePx) {
-        if (viewportWidth <= 0 || viewportHeight <= 0 || inputWidth <= 0 || inputHeight <= 0) {
+            float xFraction, float yFraction, float sizePx, float alpha) {
+        if (viewportWidth <= 0 || viewportHeight <= 0 || inputWidth <= 0 || inputHeight <= 0
+                || alpha <= 0f) {
             return;
         }
         float screenWidth = viewportWidth;
@@ -147,6 +151,7 @@ final class CursorRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
         GLES20.glUniform1i(textureLocation, 0);
+        GLES20.glUniform1f(alphaLocation, Math.min(1f, alpha));
 
         positions.position(0);
         GLES20.glEnableVertexAttribArray(positionLocation);
