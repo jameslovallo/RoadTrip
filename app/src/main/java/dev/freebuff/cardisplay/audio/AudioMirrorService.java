@@ -133,9 +133,9 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
         Intent openIntent = new Intent(this, MainActivity.class);
         mediaSession.setSessionActivity(PendingIntent.getActivity(this, 0, openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-        updateMediaMetadata();
         setSessionToken(mediaSession.getSessionToken());
-        mediaSession.setActive(true);
+        // Stay dormant until capture starts so Android Auto does not treat this
+        // service as an active media source while audio forwarding is off.
         updatePlaybackState();
     }
 
@@ -149,7 +149,7 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
     @Override
     public void onLoadChildren(@NonNull String parentId,
             @NonNull Result<List<MediaBrowserCompat.MediaItem>> result) {
-        if (!ROOT_ID.equals(parentId)) {
+        if (!capturing || !ROOT_ID.equals(parentId)) {
             result.sendResult(Collections.emptyList());
             return;
         }
@@ -294,6 +294,7 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             audioThread.start();
             updateMediaMetadata();
             updatePlaybackState();
+            mediaSession.setActive(true);
             Log.i(TAG, "Audio capture started: " + sampleRate + " Hz stereo, targetUid="
                     + targetUid);
         } catch (Throwable t) {
@@ -388,10 +389,15 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
             }
         }
         updatePlaybackState();
+        updateMediaMetadata();
     }
 
     private void updateMediaMetadata() {
         if (mediaSession == null) {
+            return;
+        }
+        if (!capturing) {
+            mediaSession.setMetadata(new MediaMetadataCompat.Builder().build());
             return;
         }
         MediaMetadataCompat metadata = new MediaMetadataCompat.Builder()
@@ -406,18 +412,22 @@ public final class AudioMirrorService extends MediaBrowserServiceCompat {
         if (mediaSession == null) {
             return;
         }
+        if (!capturing) {
+            if (mediaSession.isActive()) {
+                mediaSession.setActive(false);
+            }
+            mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_NONE,
+                            PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 0f)
+                    .build());
+            return;
+        }
         long actions = PlaybackStateCompat.ACTION_PLAY
                 | PlaybackStateCompat.ACTION_PAUSE
                 | PlaybackStateCompat.ACTION_PLAY_PAUSE
                 | PlaybackStateCompat.ACTION_STOP;
-        int state;
-        if (!capturing) {
-            state = PlaybackStateCompat.STATE_PAUSED;
-        } else if (paused) {
-            state = PlaybackStateCompat.STATE_PAUSED;
-        } else {
-            state = PlaybackStateCompat.STATE_PLAYING;
-        }
+        int state = paused ? PlaybackStateCompat.STATE_PAUSED
+                : PlaybackStateCompat.STATE_PLAYING;
         mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setActions(actions)
                 .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1f)
