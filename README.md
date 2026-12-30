@@ -104,10 +104,11 @@ release. Uninstall the old app first, or add the release keystore.
    overlays, bars), the compositor viewport updates immediately and the virtual display is
    resized after the debounce. The display orientation is fixed to the host; portrait-only
    apps are letterboxed. While the mirror surface is active, RoadTrip holds a screen-bright
-   wake lock for the phone display. The Shizuku helper also holds a wake lock tied to the
-   virtual display ID. On Android 16+, the virtual display has its own power group, so a
-   default wake lock does not keep it on; the display-scoped wake lock stops it from
-   sleeping after the screen timeout.
+   wake lock for the phone display. The Shizuku helper holds a display-scoped screen wake
+   lock, refreshes the virtual display's user activity every 4 s, and wakes its power group
+   if it turns off. This matters on Android 16 and 17: an own-group virtual display has its
+   own timeout (10 s from the lock screen), and a power group that is already asleep ignores
+   a screen wake lock.
 6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 7. Trackpad: after the app opens on the virtual display, the phone shows a trackpad.
@@ -126,10 +127,16 @@ release. Uninstall the old app first, or add the release keystore.
 ## Audio
 
 Audio from apps on the virtual display plays through the phone's normal media output.
-RoadTrip does not capture or forward audio. Browsers keep media playing in the background
-when a display sleeps. Stremio pauses when its player screen stops, unless **Play in
-Background** is enabled in Stremio's settings. With the display wake lock the virtual
-display stays on, so playback continues.
+RoadTrip does not capture or forward audio.
+
+An app can play audio in the background only if it has a visible activity or a media
+foreground service. Browsers use a media service, so they keep playing when a display
+sleeps. Stremio does not, so it goes silent when its activity is not visible. **Play in
+Background** does not change this on Android 15 and newer. Keeping the virtual display on
+keeps Stremio's player visible and its audio playing.
+
+Turn off **Audio Passthrough** in Stremio for phone output. It sends raw AC3/DTS to an
+external receiver, and phones without that support play those streams with no sound.
 
 ## Architecture
 
