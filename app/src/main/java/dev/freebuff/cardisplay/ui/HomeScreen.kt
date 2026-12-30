@@ -2,6 +2,7 @@ package dev.freebuff.cardisplay.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.util.Log
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -15,6 +16,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.freebuff.cardisplay.ApkInstaller
+import dev.freebuff.cardisplay.BuildConfig
+import dev.freebuff.cardisplay.GitHubUpdater
 import dev.freebuff.cardisplay.ShizukuManager
 import dev.freebuff.cardisplay.TrackpadCursorState
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+private const val TAG = "HomeScreen"
 
 private sealed interface TrackpadEvent {
     data class Move(val dx: Float, val dy: Float) : TrackpadEvent
@@ -45,6 +50,7 @@ fun RoadTripApp() {
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var favorites by remember { mutableStateOf(readFavorites(context)) }
     var activeAppPackage by remember { mutableStateOf<String?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
     val inputEvents = remember { Channel<TrackpadEvent>(Channel.UNLIMITED) }
 
     fun refresh() {
@@ -150,6 +156,71 @@ fun RoadTripApp() {
         refresh()
     }
 
+    fun installTrusted() {
+        if (updateBusy) {
+            return
+        }
+        if (!ShizukuManager.get().hasPermission()) {
+            onGrantOrConnect()
+            showSnackbar("Connect Shizuku first")
+            return
+        }
+        updateBusy = true
+        scope.launch {
+            var message = "Install failed"
+            withContext(Dispatchers.IO) {
+                try {
+                    ApkInstaller.ensureShizukuReady()
+                    val apk = ApkInstaller.copyCurrentApk(context)
+                    ApkInstaller.installAsPlayStore(context, apk)
+                    message = "Confirm install"
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Trusted install failed", t)
+                }
+            }
+            updateBusy = false
+            showSnackbar(message)
+        }
+    }
+
+    fun updateFromGitHub() {
+        if (updateBusy) {
+            return
+        }
+        if (!ShizukuManager.get().hasPermission()) {
+            onGrantOrConnect()
+            showSnackbar("Connect Shizuku first")
+            return
+        }
+        updateBusy = true
+        scope.launch {
+            var message = "Update check failed"
+            withContext(Dispatchers.IO) {
+                var stage = "Update check failed"
+                try {
+                    ApkInstaller.ensureShizukuReady()
+                    val release = GitHubUpdater.fetchLatest()
+                    if (!GitHubUpdater.isNewer(release.version, BuildConfig.VERSION_NAME)) {
+                        message = "Up to date"
+                        return@withContext
+                    }
+                    stage = "Download failed"
+                    val apk = GitHubUpdater.downloadApk(context, release)
+                    stage = "Update verification failed"
+                    ApkInstaller.verifyUpdateApk(context, apk)
+                    stage = "Install failed"
+                    ApkInstaller.installAsPlayStore(context, apk)
+                    message = "Confirm update v${release.version}"
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Update failed", t)
+                    message = stage
+                }
+            }
+            updateBusy = false
+            showSnackbar(message)
+        }
+    }
+
     fun toggleFavorite(packageName: String) {
         val next = if (packageName in favorites) {
             favorites - packageName
@@ -203,6 +274,9 @@ fun RoadTripApp() {
         activeAppPackage = activeAppPackage,
         snackbarHostState = snackbarHostState,
         onGrantOrConnect = { onGrantOrConnect() },
+        updateBusy = updateBusy,
+        onTrustedInstall = { installTrusted() },
+        onCheckForUpdates = { updateFromGitHub() },
         onLaunch = { launchOnDisplay(it) },
         onToggleFavorite = { toggleFavorite(it) },
         onExitTrackpad = { activeAppPackage = null },

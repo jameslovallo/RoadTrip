@@ -39,6 +39,9 @@ internal fun RoadTripScreen(
     activeAppPackage: String?,
     snackbarHostState: SnackbarHostState,
     onGrantOrConnect: () -> Unit,
+    updateBusy: Boolean,
+    onTrustedInstall: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onExitTrackpad: () -> Unit,
@@ -101,6 +104,11 @@ internal fun RoadTripScreen(
                         onGrantOrConnect = onGrantOrConnect,
                     )
                 }
+                UpdateCard(
+                    busy = updateBusy,
+                    onTrustedInstall = onTrustedInstall,
+                    onCheckForUpdates = onCheckForUpdates,
+                )
                 val favoriteApps = apps.filter { it.packageName in favorites }
                 if (favoriteApps.isNotEmpty()) {
                     SectionHeader("Favorites")

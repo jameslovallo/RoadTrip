@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,30 @@ internal fun PermissionsCard(
             ) {
                 Text(label)
             }
+        }
+    }
+}
+
+@Composable
+internal fun UpdateCard(
+    busy: Boolean,
+    onTrustedInstall: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+) {
+    SectionCard(title = "Updates") {
+        Button(
+            onClick = onTrustedInstall,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Install as Play Store")
+        }
+        FilledTonalButton(
+            onClick = onCheckForUpdates,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (busy) "Working..." else "Check GitHub")
         }
     }
 }

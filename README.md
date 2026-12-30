@@ -17,8 +17,9 @@ RoadTrip is an Android app that prototypes this path:
 - Shizuku installed and running (wireless debugging, adb, or root).
 - A car head unit or the Android Auto Desktop Head Unit (DHU).
 - To build: JDK 17, Gradle 9.6, and Android SDK Platform 37.1 + Build Tools 37.0.0.
-- Android Auto must allow this unknown/development app. Use the usual Android Auto developer
-  settings or a test track; this project does not automate that step.
+- Android Auto on a real head unit may deny sideloaded Car App Library apps. Use the
+  **Updates** card to install RoadTrip with Play Store installer metadata through Shizuku,
+  or use a developer head unit.
 
 ## Build
 
@@ -82,7 +83,10 @@ release. Uninstall the old app first, or add the release keystore.
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
 2. On the **Permissions** card, tap the Shizuku button and approve the dialog. The helper
-   binds automatically. The card hides when it is connected.
+   binds automatically. The card hides when it is connected. For a real head unit, tap
+   **Install as Play Store** in the **Updates** card and confirm the install dialog.
+   **Check GitHub** downloads the latest release, checks its signature, and opens the same
+   trusted installer.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -171,6 +175,8 @@ and device display group. If a flag set is rejected, the helper retries with few
   Restrict it before any real distribution.
 - App launching uses `/system/bin/am start --display <id>`. OEM builds that restrict `am` or
   hidden APIs may need the hidden `ActivityTaskManager.startActivityAsUser` path instead.
+- Trusted install and self-update use hidden `ActivityTaskManager` APIs through Shizuku.
+  Some OEM builds block this; a root install is the fallback.
 
 Useful log tags:
 
