@@ -40,7 +40,6 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     // FLAG_ROTATES_WITH_CONTENT (1 << 7) is intentionally not set: the car display
     // orientation stays fixed, and portrait-only apps are letterboxed instead.
     private static final int FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
-    private static final int FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 << 9;
     private static final int FLAG_TRUSTED = 1 << 10;
     private static final int FLAG_OWN_DISPLAY_GROUP = 1 << 11;
     private static final int FLAG_ALWAYS_UNLOCKED = 1 << 12;
@@ -126,8 +125,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
         int flags = FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
                 | FLAG_SUPPORTS_TOUCH | FLAG_DESTROY_CONTENT_ON_REMOVAL;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            flags |= FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS | FLAG_TRUSTED
-                    | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED
+            flags |= FLAG_TRUSTED | FLAG_OWN_DISPLAY_GROUP | FLAG_ALWAYS_UNLOCKED
                     | FLAG_TOUCH_FEEDBACK_DISABLED;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 flags |= FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP;
@@ -165,7 +163,7 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
         if ((full & FLAG_TRUSTED) != 0) {
             attempts.add(full & ~FLAG_TRUSTED);
             attempts.add(full & ~(FLAG_TRUSTED | FLAG_OWN_FOCUS | FLAG_DEVICE_DISPLAY_GROUP
-                    | FLAG_OWN_DISPLAY_GROUP | FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS));
+                    | FLAG_OWN_DISPLAY_GROUP));
         }
         attempts.add(FLAG_PUBLIC | FLAG_PRESENTATION | FLAG_OWN_CONTENT_ONLY
                 | FLAG_SUPPORTS_TOUCH);
@@ -513,6 +511,11 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     @Override
     public boolean scale(float focusX, float focusY, float scaleFactor) {
         return inputInjector.scale(focusX, focusY, scaleFactor);
+    }
+
+    @Override
+    public boolean pressBack() {
+        return inputInjector.pressBack();
     }
 
     @Override

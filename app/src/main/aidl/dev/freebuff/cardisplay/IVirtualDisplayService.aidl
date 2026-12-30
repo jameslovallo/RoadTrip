@@ -21,6 +21,7 @@ interface IVirtualDisplayService {
     boolean tap(float x, float y);
     boolean swipe(float x1, float y1, float x2, float y2, int durationMs);
     boolean scale(float focusX, float focusY, float scaleFactor);
+    boolean pressBack();
 
     float[] trackpadMove(float dx, float dy);
     boolean trackpadClick();

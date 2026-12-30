@@ -6,14 +6,23 @@
 package dev.freebuff.cardisplay.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material3.Icon
@@ -26,6 +35,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +51,7 @@ internal fun TrackpadScreen(
     onMove: (Float, Float) -> Unit,
     onClick: () -> Unit,
     onScroll: (Float, Float) -> Unit,
+    onAndroidBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val safePadding = rememberSafeAreaPadding()
@@ -81,19 +92,75 @@ internal fun TrackpadScreen(
                 )
             },
         ) { innerPadding ->
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TrackpadSurface(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                     onMove = onMove,
                     onClick = onClick,
                     onScroll = onScroll,
                 )
+                TrackpadSideColumn(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .fillMaxHeight(),
+                    onScroll = onScroll,
+                    onAndroidBack = onAndroidBack,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackpadSideColumn(
+    onScroll: (Float, Float) -> Unit,
+    onAndroidBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnScroll by rememberUpdatedState(onScroll)
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    val height = size.height.toFloat().coerceAtLeast(1f)
+                    detectVerticalDragGestures { change, dragAmount ->
+                        change.consume()
+                        if (dragAmount != 0f) {
+                            // Dragging the bar down scrolls the content forward.
+                            currentOnScroll(0f, -dragAmount / height)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(vertical = 4.dp)
+                    .width(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        IconButton(onClick = onAndroidBack) {
+            Icon(
+                imageVector = Icons.Rounded.ArrowBack,
+                contentDescription = "Android back",
+            )
         }
     }
 }
@@ -113,7 +180,6 @@ private fun TrackpadSurface(
         modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 val width = size.width.toFloat().coerceAtLeast(1f)

@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 import java.lang.reflect.Method;
@@ -302,6 +303,46 @@ final class InputInjector {
             long now = SystemClock.uptimeMillis();
             return sendMouseLocked(MotionEvent.ACTION_SCROLL, now, now,
                     0, 0, hScroll, vScroll);
+        }
+    }
+
+    /** Sends a Back key press to the virtual display. */
+    boolean pressBack() {
+        synchronized (lock) {
+            if (displayId < 0) {
+                return false;
+            }
+            finalizePinchLocked();
+            if (streamDown) {
+                finishStreamLocked();
+            }
+            long downTime = SystemClock.uptimeMillis();
+            boolean ok = sendKeyLocked(KeyEvent.ACTION_DOWN, downTime, downTime);
+            if (ok) {
+                SystemClock.sleep(20L);
+                long upTime = SystemClock.uptimeMillis();
+                ok = sendKeyLocked(KeyEvent.ACTION_UP, downTime, upTime);
+            }
+            Log.d(TAG, "pressBack -> " + ok);
+            return ok;
+        }
+    }
+
+    private boolean sendKeyLocked(int action, long downTime, long eventTime) {
+        if (displayId < 0 || inputManager == null || injectInputEvent == null) {
+            return false;
+        }
+        KeyEvent event = new KeyEvent(downTime, eventTime, action, KeyEvent.KEYCODE_BACK,
+                0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        try {
+            if (setDisplayId != null) {
+                setDisplayId.invoke(event, displayId);
+            }
+            Object result = injectInputEvent.invoke(inputManager, event, INJECT_MODE_ASYNC);
+            return Boolean.TRUE.equals(result);
+        } catch (Throwable t) {
+            Log.w(TAG, "Key injectInputEvent failed", t);
+            return false;
         }
     }
 

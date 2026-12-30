@@ -34,6 +34,7 @@ private sealed interface TrackpadEvent {
     data class Move(val dx: Float, val dy: Float) : TrackpadEvent
     object Click : TrackpadEvent
     data class Scroll(val dx: Float, val dy: Float) : TrackpadEvent
+    object Back : TrackpadEvent
     object Show : TrackpadEvent
     object Hide : TrackpadEvent
 }
@@ -51,6 +52,11 @@ fun RoadTripApp() {
     var favorites by remember { mutableStateOf(readFavorites(context)) }
     var activeAppPackage by remember { mutableStateOf<String?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
+    var installedAsPlayStore by remember {
+        mutableStateOf(ApkInstaller.isInstalledAsPlayStore(context))
+    }
+    var latestVersion by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableStateOf(0) }
     val inputEvents = remember { Channel<TrackpadEvent>(Channel.UNLIMITED) }
 
     fun refresh() {
@@ -100,6 +106,7 @@ fun RoadTripApp() {
                             }
                         }
                         TrackpadEvent.Click -> service.trackpadClick()
+                        TrackpadEvent.Back -> service.pressBack()
                         is TrackpadEvent.Scroll -> service.trackpadScroll(event.dx, event.dy)
                         TrackpadEvent.Show -> {
                             val position = service.getCursorPosition()
@@ -126,6 +133,22 @@ fun RoadTripApp() {
         } else {
             inputEvents.trySend(TrackpadEvent.Hide)
         }
+    }
+
+    LaunchedEffect(installedAsPlayStore, resumeTick) {
+        if (!installedAsPlayStore) {
+            latestVersion = null
+            return@LaunchedEffect
+        }
+        val release = withContext(Dispatchers.IO) {
+            try {
+                GitHubUpdater.fetchLatest()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Update check failed", t)
+                null
+            }
+        }
+        latestVersion = release?.version
     }
 
     DisposableEffect(Unit) {
@@ -195,11 +218,13 @@ fun RoadTripApp() {
         updateBusy = true
         scope.launch {
             var message = "Update check failed"
+            var checkedVersion: String? = null
             withContext(Dispatchers.IO) {
                 var stage = "Update check failed"
                 try {
                     ApkInstaller.ensureShizukuReady()
                     val release = GitHubUpdater.fetchLatest()
+                    checkedVersion = release.version
                     if (!GitHubUpdater.isNewer(release.version, BuildConfig.VERSION_NAME)) {
                         message = "Up to date"
                         return@withContext
@@ -215,6 +240,9 @@ fun RoadTripApp() {
                     Log.w(TAG, "Update failed", t)
                     message = stage
                 }
+            }
+            if (checkedVersion != null) {
+                latestVersion = checkedVersion
             }
             updateBusy = false
             showSnackbar(message)
@@ -236,6 +264,8 @@ fun RoadTripApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refresh()
+                installedAsPlayStore = ApkInstaller.isInstalledAsPlayStore(context)
+                resumeTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -267,6 +297,15 @@ fun RoadTripApp() {
         }
     }
 
+    val knownLatest = latestVersion
+    val updateAvailable = installedAsPlayStore && knownLatest != null &&
+        GitHubUpdater.isNewer(knownLatest, BuildConfig.VERSION_NAME)
+    val updateLabel = when {
+        !installedAsPlayStore -> "Finish Installation"
+        updateAvailable -> "Update RoadTrip"
+        else -> null
+    }
+
     RoadTripScreen(
         status = status,
         apps = apps,
@@ -275,11 +314,14 @@ fun RoadTripApp() {
         snackbarHostState = snackbarHostState,
         onGrantOrConnect = { onGrantOrConnect() },
         updateBusy = updateBusy,
-        onTrustedInstall = { installTrusted() },
-        onCheckForUpdates = { updateFromGitHub() },
+        updateLabel = updateLabel,
+        onUpdate = {
+            if (installedAsPlayStore) updateFromGitHub() else installTrusted()
+        },
         onLaunch = { launchOnDisplay(it) },
         onToggleFavorite = { toggleFavorite(it) },
         onExitTrackpad = { activeAppPackage = null },
+        onAndroidBack = { inputEvents.trySend(TrackpadEvent.Back) },
         onTrackpadMove = { dx, dy -> inputEvents.trySend(TrackpadEvent.Move(dx, dy)) },
         onTrackpadClick = { inputEvents.trySend(TrackpadEvent.Click) },
         onTrackpadScroll = { dx, dy -> inputEvents.trySend(TrackpadEvent.Scroll(dx, dy)) },

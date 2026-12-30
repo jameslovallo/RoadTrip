@@ -83,10 +83,12 @@ release. Uninstall the old app first, or add the release keystore.
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
 2. On the **Permissions** card, tap the Shizuku button and approve the dialog. The helper
-   binds automatically. The card hides when it is connected. For a real head unit, tap
-   **Install as Play Store** in the **Updates** card and confirm the install dialog.
-   **Check GitHub** downloads the latest release, checks its signature, and opens the same
-   trusted installer.
+   binds automatically. The card hides when it is connected. The **Updates** card shows one
+   button based on the current state: **Finish Installation** when the app is not installed
+   with Play Store metadata, **Update RoadTrip** when a newer GitHub release exists, and no
+   card when the installation and version are current. The button opens the trusted
+   installer; confirm the dialog. An update downloads the latest release and checks its
+   signature first.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -106,9 +108,10 @@ release. Uninstall the old app first, or add the release keystore.
 6. Launching another app on the virtual display: while the Android Auto session is active,
    tap an app in the list in the phone app. Tap the star to add or remove a favorite.
 7. Trackpad: after the app opens on the virtual display, the phone shows a trackpad.
-   Drag with one finger to move the pointer on the virtual display. An arrow pointer is
-   drawn on the car screen while the trackpad is open. Tap to click. Drag with two
-   fingers to scroll. Use the back arrow to return to the app list.
+   Drag with one finger to move the pointer on the virtual display. The pointer on the car
+   screen is the AOSP pointer arrow. Tap to click. Drag with two fingers to scroll, or drag
+   the rounded scroll bar beside the trackpad. Tap the Android back button below the scroll
+   bar to send Back to the virtual display. Use the top bar arrow to return to the app list.
 8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
    the phone's main screen, not on the virtual display. Keep the phone unlocked so the
    keyboard can show.
@@ -160,8 +163,9 @@ The phone-side UI uses Kotlin, Jetpack Compose, and Material 3 Expressive
 
 Display flags follow scrcpy's new-display code: public, presentation, own-content-only,
 supports-touch, destroy-content-on-removal; on Android 13+ also trusted, own display group,
-always unlocked, touch feedback disabled, system decorations; on Android 14+ also own focus
-and device display group. If a flag set is rejected, the helper retries with fewer flags.
+always unlocked, touch feedback disabled; on Android 14+ also own focus and device display
+group. The helper does not request system decorations, so the virtual display has no status
+bar or navigation bar. If a flag set is rejected, the helper retries with fewer flags.
 
 ## Limits and what is not verified
 

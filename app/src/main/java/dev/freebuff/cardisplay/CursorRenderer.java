@@ -3,16 +3,19 @@ package dev.freebuff.cardisplay;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
 
+import androidx.core.graphics.PathParser;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
-/** Draws an Android-style arrow pointer over the composited virtual display. */
+/** Draws the AOSP pointer arrow over the composited virtual display. */
 final class CursorRenderer {
     private static final String VERTEX_SHADER =
             "attribute vec2 aPosition;\n"
@@ -32,8 +35,23 @@ final class CursorRenderer {
                     + "}\n";
 
     private static final float DESIGN_SIZE = 24f;
-    private static final float TIP_X = 1.5f;
-    private static final float TIP_Y = 1.5f;
+    // Hotspot from AOSP pointer_arrow_vector_icon.xml (4.5, 3.5 dp on a 24 dp canvas).
+    private static final float TIP_X = 4.5f;
+    private static final float TIP_Y = 3.5f;
+
+    // AOSP pointer_arrow_vector: a black arrow with a white outline.
+    private static final String FILL_PATH =
+            "M16.34 11.18 6.77 4.02a1.78 1.78 0 0 0-1.88-.17c-.63.31-1 .91-1 1.6l.01 "
+                    + "11.96c0 .9.6 1.46 1.15 1.67a1.74 1.74 0 0 0 1.98-.45l2.96-3.19c.3-.32.7-.52 "
+                    + "1.13-.56l4.33-.47a1.8 1.8 0 0 0 .89-3.23z";
+    private static final String OUTLINE_PATH =
+            "M16.94 10.38 7.37 3.22a2.77 2.77 0 0 0-2.93-.27 2.75 2.75 0 0 0-1.55 2.51l.01 "
+                    + "11.95a2.78 2.78 0 0 0 2.82 2.8c.77 0 1.5-.32 2.03-.9l2.97-3.19a.8.8 0 0 1 "
+                    + ".5-.25l4.34-.46a2.76 2.76 0 0 0 2.4-2.05 2.8 2.8 0 0 0-1.02-2.98zM17 13.1a1.77 "
+                    + "1.77 0 0 1-1.55 1.31l-4.33.47a1.8 1.8 0 0 0-1.13.56l-2.97 3.2c-.4.42-.86.57-1.3"
+                    + ".57-.24 0-.48-.05-.68-.13a1.77 1.77 0 0 1-1.14-1.67V5.46a1.81 1.81 0 0 1 "
+                    + "1.8-1.8c.38 0 .75.11 1.07.36l9.57 7.16c.72.54.81 1.35.66 1.92z";
+
     private static final FloatBuffer TEX_COORDS = floatBuffer(new float[] {
             0f, 0f,
             0f, 1f,
@@ -123,7 +141,8 @@ final class CursorRenderer {
         positions.position(0);
 
         GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        // Cursor bitmap pixels are premultiplied by the Android Canvas.
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
@@ -158,36 +177,36 @@ final class CursorRenderer {
         float scale = bitmapSize / DESIGN_SIZE;
         Bitmap bitmap = Bitmap.createBitmap(bitmapSize, bitmapSize, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        Path path = new Path();
-        path.moveTo(1.5f * scale, 1.5f * scale);
-        path.lineTo(1.5f * scale, 20.5f * scale);
-        path.lineTo(6.4f * scale, 15.8f * scale);
-        path.lineTo(10.2f * scale, 22.5f * scale);
-        path.lineTo(13.2f * scale, 21f * scale);
-        path.lineTo(9.5f * scale, 14.3f * scale);
-        path.lineTo(16f * scale, 14.3f * scale);
-        path.close();
 
+        Path fillPath = PathParser.createPathFromPathData(FILL_PATH);
+        Path outlinePath = PathParser.createPathFromPathData(OUTLINE_PATH);
+        if (fillPath == null || outlinePath == null) {
+            bitmap.recycle();
+            throw new IllegalStateException("Could not parse cursor paths");
+        }
+        Matrix matrix = new Matrix();
+        matrix.setScale(scale, scale);
+        fillPath.transform(matrix);
+        outlinePath.transform(matrix);
+
+        // Soft shadow, matching the AOSP cursor theme for Windows and Linux.
+        Path silhouette = new Path(outlinePath);
+        silhouette.op(fillPath, Path.Op.UNION);
         Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
-        shadow.setColor(Color.argb(90, 0, 0, 0));
+        shadow.setColor(Color.BLACK);
         shadow.setStyle(Paint.Style.FILL);
-        canvas.save();
-        canvas.translate(0.6f * scale, 0.9f * scale);
-        canvas.drawPath(path, shadow);
-        canvas.restore();
+        shadow.setShadowLayer(1.5f * scale, 0f, scale, Color.argb(102, 0, 0, 0));
+        canvas.drawPath(silhouette, shadow);
 
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        fill.setColor(Color.WHITE);
+        fill.setColor(Color.BLACK);
         fill.setStyle(Paint.Style.FILL);
-        canvas.drawPath(path, fill);
+        canvas.drawPath(fillPath, fill);
 
         Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
-        outline.setColor(Color.BLACK);
-        outline.setStyle(Paint.Style.STROKE);
-        outline.setStrokeWidth(1.5f * scale);
-        outline.setStrokeJoin(Paint.Join.ROUND);
-        outline.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawPath(path, outline);
+        outline.setColor(Color.WHITE);
+        outline.setStyle(Paint.Style.FILL);
+        canvas.drawPath(outlinePath, outline);
         return bitmap;
     }
 

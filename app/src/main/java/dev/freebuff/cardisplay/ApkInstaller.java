@@ -59,6 +59,24 @@ public final class ApkInstaller {
         }
     }
 
+    /** Returns true when the app was installed with Play Store installer metadata. */
+    @SuppressWarnings("deprecation")
+    public static boolean isInstalledAsPlayStore(Context context) {
+        PackageManager pm = context.getPackageManager();
+        String installer = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                installer = pm.getInstallSourceInfo(context.getPackageName())
+                        .getInstallingPackageName();
+            } else {
+                installer = pm.getInstallerPackageName(context.getPackageName());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Install source lookup failed", t);
+        }
+        return PLAY_STORE.equals(installer);
+    }
+
     public static File updateDir(Context context) throws IOException {
         File dir = new File(context.getFilesDir(), UPDATE_DIR);
         if (!dir.isDirectory() && !dir.mkdirs()) {
