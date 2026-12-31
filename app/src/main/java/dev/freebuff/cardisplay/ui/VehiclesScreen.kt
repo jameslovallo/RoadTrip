@@ -39,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.freebuff.cardisplay.R
 import dev.freebuff.cardisplay.VehicleState
 import kotlin.math.roundToInt
 
@@ -51,6 +53,7 @@ internal fun VehiclesScreen(
     onSetDelay: (String, Long) -> Unit,
     onSetName: (String, String) -> Unit,
     onUseSavedVehicle: (String, String) -> Unit,
+    onDeleteVehicle: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -112,6 +115,7 @@ internal fun VehiclesScreen(
                             onSetDelay = onSetDelay,
                             onSetName = onSetName,
                             onUseSavedVehicle = onUseSavedVehicle,
+                            onDeleteVehicle = onDeleteVehicle,
                         )
                     }
                 }
@@ -126,9 +130,11 @@ private fun VehicleCard(
     onSetDelay: (String, Long) -> Unit,
     onSetName: (String, String) -> Unit,
     onUseSavedVehicle: (String, String) -> Unit,
+    onDeleteVehicle: (String) -> Unit,
 ) {
     val stepMs = VehicleState.DELAY_STEP_MS
     var naming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     var sliderValue by remember(vehicle.vehicleKey) {
         mutableStateOf(vehicle.delayMs.toFloat())
     }
@@ -139,8 +145,18 @@ private fun VehicleCard(
     SectionCard(
         title = vehicle.label,
         titleAction = {
-            TextButton(onClick = { naming = true }) {
-                Text(if (vehicle.pending) "Name" else "Rename")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { naming = true }) {
+                    Text(if (vehicle.pending) "Name" else "Rename")
+                }
+                if (!vehicle.pending) {
+                    IconButton(onClick = { deleting = true }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = "Delete",
+                        )
+                    }
+                }
             }
         },
     ) {
@@ -189,6 +205,28 @@ private fun VehicleCard(
             onUseSaved = { savedKey ->
                 onUseSavedVehicle(vehicle.vehicleKey, savedKey)
                 naming = false
+            },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete vehicle?") },
+            text = { Text(vehicle.label) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleting = false
+                        onDeleteVehicle(vehicle.vehicleKey)
+                    },
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = false }) {
+                    Text("Cancel")
+                }
             },
         )
     }

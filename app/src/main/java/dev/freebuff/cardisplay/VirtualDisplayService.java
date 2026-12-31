@@ -1,6 +1,7 @@
 package dev.freebuff.cardisplay;
 
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -25,7 +26,9 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -767,17 +770,15 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
             if (manager == null) {
                 return "";
             }
+            Map<String, BluetoothDevice> devices = new LinkedHashMap<>();
             int[] profiles = { BluetoothProfile.HEADSET, BluetoothProfile.A2DP };
             for (int profile : profiles) {
-                List<BluetoothDevice> devices = manager.getConnectedDevices(profile);
-                if (devices == null) {
+                List<BluetoothDevice> connected = manager.getConnectedDevices(profile);
+                if (connected == null) {
                     continue;
                 }
-                for (BluetoothDevice device : devices) {
-                    String info = bluetoothDeviceInfo(device);
-                    if (!info.isEmpty()) {
-                        return info;
-                    }
+                for (BluetoothDevice device : connected) {
+                    addBluetoothDevice(devices, device);
                 }
             }
             // Some builds return an empty profile list. Check bonded devices directly.
@@ -787,18 +788,70 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
                 if (bonded != null) {
                     for (BluetoothDevice device : bonded) {
                         if (bluetoothDeviceConnected(device)) {
-                            String info = bluetoothDeviceInfo(device);
-                            if (!info.isEmpty()) {
-                                return info;
-                            }
+                            addBluetoothDevice(devices, device);
                         }
                     }
                 }
             }
+            // A car kit is preferred over headphones so the key stays the same when
+            // other Bluetooth audio devices are also connected.
+            BluetoothDevice best = null;
+            String bestAddress = "";
+            int bestRank = Integer.MAX_VALUE;
+            for (Map.Entry<String, BluetoothDevice> entry : devices.entrySet()) {
+                BluetoothDevice device = entry.getValue();
+                int rank = bluetoothVehicleRank(device);
+                if (best == null || rank < bestRank
+                        || (rank == bestRank && entry.getKey().compareTo(bestAddress) < 0)) {
+                    best = device;
+                    bestAddress = entry.getKey();
+                    bestRank = rank;
+                }
+            }
+            if (best == null) {
+                return "";
+            }
+            return bluetoothDeviceInfo(best);
         } catch (Throwable t) {
             Log.w(TAG, "Bluetooth vehicle lookup failed", t);
         }
         return "";
+    }
+
+    private static void addBluetoothDevice(Map<String, BluetoothDevice> devices,
+            BluetoothDevice device) {
+        if (device == null) {
+            return;
+        }
+        try {
+            String address = device.getAddress();
+            if (address != null && !address.isEmpty() && !devices.containsKey(address)) {
+                devices.put(address, device);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Lower rank means more likely to be the car head unit. */
+    private static int bluetoothVehicleRank(BluetoothDevice device) {
+        try {
+            BluetoothClass bluetoothClass = device.getBluetoothClass();
+            if (bluetoothClass != null) {
+                int deviceClass = bluetoothClass.getDeviceClass();
+                if (deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO) {
+                    return 0;
+                }
+                if (deviceClass == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE) {
+                    return 1;
+                }
+                if (bluetoothClass.getMajorDeviceClass()
+                        == BluetoothClass.Device.Major.AUDIO_VIDEO) {
+                    return 2;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 3;
     }
 
     private static boolean bluetoothDeviceConnected(BluetoothDevice device) {

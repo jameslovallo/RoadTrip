@@ -129,17 +129,23 @@ release. Uninstall the old app first, or add the release keystore.
    Each card has a **Video delay** slider. The delay holds the mirrored video from 0 to
    1000 ms to match late audio, for example over Bluetooth. The app saves the delay and
    the name for each configured vehicle, and keeps showing it after the connection ends.
-   Use the top bar arrow or the system back gesture to close the screen. The screen slides
-   in and out from the right side. All screens use a fixed top bar, draw behind the
-   transparent status bar, and keep scrollable content out of the bottom system gesture
-   area.
+   Tap the trash icon on a vehicle card, then **Delete**, to remove the vehicle and its
+   saved settings. If the vehicle is connected now, it stays as an unnamed connection
+   until it disconnects. Use the top bar arrow or the system back gesture to close the
+   screen. The screen slides in and out from the right side. All screens use a fixed top
+   bar, draw behind the transparent status bar, and keep scrollable content out of the
+   bottom system gesture area.
 10. Vehicle names and fallback: the app tries to identify the connected car in this order:
-    the Bluetooth address of the connected car device, then the car model from the
-    Android Auto host (manufacturer, model, year), then the Android Auto session ID. If
-    none is available, the vehicle shows as "Android Auto" with a **Name** button. Tap
-    **Name**, enter a name, and tap **Save**. This makes a saved vehicle. When another
-    unnamed connection starts, tap **Name** and pick a saved vehicle from the list to
-    apply its name and delay. Tap **Rename** on any vehicle card to change its name.
+    the Bluetooth address of the connected car device (the app prefers a car audio
+    device over headphones), then the car model from the Android Auto host
+    (manufacturer and model, without the year). The app saves both the Bluetooth
+    address and the model as aliases of one vehicle, so a later connection maps to the
+    same vehicle when only one of them is available, and old duplicate entries are
+    merged. If neither is available, the vehicle shows as "Android Auto" with a **Name**
+    button. Tap **Name**, enter a name, and tap **Save**. This makes a saved vehicle. When
+    another unnamed connection starts, tap **Name** and pick a saved vehicle from the
+    list to apply its name and delay. Tap **Rename** on any vehicle card to change its
+    name.
 
 ## Audio
 
@@ -186,7 +192,8 @@ Key source files:
 - `app/src/main/java/dev/freebuff/cardisplay/DisplayCompositor.java` — SurfaceTexture to
   AA surface renderer with an explicit viewport and a delayed video frame ring.
 - `app/src/main/java/dev/freebuff/cardisplay/VehicleState.java` — connected Android Auto
-  sessions and saved per-vehicle video delay, names, and configured vehicles.
+  sessions, stable vehicle key aliases, saved per-vehicle video delay, names, configured
+  vehicles, and vehicle deletion.
 - `app/src/main/java/dev/freebuff/cardisplay/auto/MirrorScreen.java` — Android Auto surface,
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.

@@ -61,7 +61,6 @@ public final class MirrorScreen extends Screen
     });
     private final TrackpadCursorState.Listener cursorListener;
     private final VehicleState.Listener vehicleListener;
-    private final String sessionId;
 
     private final Rect visibleArea = new Rect();
     private final Rect stableArea = new Rect();
@@ -81,6 +80,8 @@ public final class MirrorScreen extends Screen
     private String vehicleKey;
     private String vehicleLabel;
     private String modelLabel = "";
+    private String modelKey = "";
+    private String bluetoothAddress = "";
     private String bluetoothLabel = "";
     private long vehicleDelayMs;
     private boolean vehicleIdentityChecking;
@@ -108,14 +109,11 @@ public final class MirrorScreen extends Screen
         }
     };
 
-    public MirrorScreen(@NonNull CarContext carContext, @NonNull String sessionId) {
+    public MirrorScreen(@NonNull CarContext carContext) {
         super(carContext);
-        this.sessionId = sessionId != null && !sessionId.isEmpty() ? sessionId : "main";
-        if ("main".equals(this.sessionId)) {
-            vehicleKey = "pending:" + UUID.randomUUID();
-        } else {
-            vehicleKey = "session:" + this.sessionId;
-        }
+        // Every connection starts as an unnamed pending vehicle. The key changes to a
+        // stable Bluetooth or model key when the identity becomes known.
+        vehicleKey = "pending:" + UUID.randomUUID();
         vehicleLabel = "Android Auto";
         vehicleDelayMs = VehicleState.getDelay(carContext, vehicleKey);
         VehicleState.register(carContext, this, vehicleKey, vehicleLabel);
@@ -126,6 +124,9 @@ public final class MirrorScreen extends Screen
             String activeKey = VehicleState.getActiveKey(this);
             if (activeKey != null && !activeKey.equals(vehicleKey)) {
                 vehicleKey = activeKey;
+                if (activeKey.startsWith("pending:")) {
+                    onVehicleReset();
+                }
             }
             applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
         });
@@ -582,17 +583,46 @@ public final class MirrorScreen extends Screen
         return "Android Auto";
     }
 
-    private void updateVehicleIdentity(String nextKey, String nextAutoLabel) {
-        if (vehicleKey.startsWith("manual:")) {
+    private void applyResolvedIdentity() {
+        if (destroyed) {
             return;
         }
-        boolean keyChanged = !nextKey.equals(vehicleKey);
-        vehicleKey = nextKey;
-        vehicleLabel = nextAutoLabel;
+        if (vehicleKey.startsWith("manual:")) {
+            VehicleState.linkVehicleAlias(getCarContext(), vehicleKey, bluetoothAddress, modelKey);
+            return;
+        }
+        String resolved = VehicleState.resolveVehicleKey(getCarContext(), bluetoothAddress,
+                modelKey);
+        if (resolved == null || resolved.isEmpty()) {
+            return;
+        }
+        String previousKey = vehicleKey;
+        boolean keyChanged = !resolved.equals(vehicleKey);
+        vehicleKey = resolved;
+        vehicleLabel = chooseAutoLabel();
         VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
         if (keyChanged) {
+            VehicleState.migratePendingVehicle(getCarContext(), previousKey, vehicleKey);
             applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
         }
+    }
+
+    /** Restarts identity lookup after a connected vehicle was deleted and reset. */
+    private void onVehicleReset() {
+        vehicleIdentityResolved = false;
+        vehicleIdentityChecking = false;
+        vehicleLookupAttempts = 0;
+        bluetoothAddress = "";
+        bluetoothLabel = "";
+        String autoLabel = chooseAutoLabel();
+        if (!autoLabel.equals(vehicleLabel)) {
+            vehicleLabel = autoLabel;
+            VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
+        }
+        if (!modelKey.isEmpty()) {
+            applyResolvedIdentity();
+        }
+        startVehicleIdentityLookup();
     }
 
     private void startCarModelLookup() {
@@ -616,22 +646,14 @@ public final class MirrorScreen extends Screen
                     return;
                 }
                 String label = buildModelLabel(manufacturer, name, year);
-                String key = "model:" + (manufacturer + "|" + name + "|"
-                        + (year != null ? year : 0)).toLowerCase(Locale.US);
+                String nextModelKey = VehicleState.modelKey(manufacturer, name);
                 main.post(() -> {
                     if (destroyed) {
                         return;
                     }
                     modelLabel = label;
-                    String autoLabel = chooseAutoLabel();
-                    if (vehicleKey.startsWith("bt:") || vehicleKey.startsWith("manual:")) {
-                        if (!vehicleKey.startsWith("manual:") && !autoLabel.equals(vehicleLabel)) {
-                            vehicleLabel = autoLabel;
-                            VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
-                        }
-                        return;
-                    }
-                    updateVehicleIdentity(key, autoLabel);
+                    modelKey = nextModelKey;
+                    applyResolvedIdentity();
                 });
             });
         } catch (Throwable t) {
@@ -687,9 +709,6 @@ public final class MirrorScreen extends Screen
         if (destroyed || vehicleIdentityResolved || vehicleIdentityChecking) {
             return;
         }
-        if (vehicleKey.startsWith("manual:")) {
-            return;
-        }
         final IVirtualDisplayService service = ShizukuManager.get().getService();
         if (service == null) {
             return;
@@ -734,28 +753,14 @@ public final class MirrorScreen extends Screen
             return false;
         }
         vehicleIdentityResolved = true;
+        bluetoothAddress = address;
         bluetoothLabel = name;
-        if (vehicleKey.startsWith("manual:")) {
-            return true;
-        }
-        String nextKey = "bt:" + address;
-        if (nextKey.equals(vehicleKey)) {
-            String autoLabel = chooseAutoLabel();
-            if (!autoLabel.equals(vehicleLabel)) {
-                vehicleLabel = autoLabel;
-                VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
-            }
-            return true;
-        }
-        updateVehicleIdentity(nextKey, chooseAutoLabel());
+        applyResolvedIdentity();
         return true;
     }
 
     private void scheduleVehicleLookupRetry() {
         if (destroyed || vehicleIdentityResolved || vehicleLookupScheduled) {
-            return;
-        }
-        if (vehicleKey.startsWith("manual:")) {
             return;
         }
         if (vehicleLookupAttempts >= 10) {

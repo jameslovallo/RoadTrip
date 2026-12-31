@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -26,8 +27,11 @@ public final class VehicleState {
     private static final String KEY_DELAY_PREFIX = "delay_ms_";
     private static final String KEY_NAME_PREFIX = "name_";
     private static final String KEY_LABEL_PREFIX = "label_";
+    private static final String KEY_ALIAS_BT_PREFIX = "alias_bt_";
+    private static final String KEY_ALIAS_MODEL_PREFIX = "alias_model_";
     private static final String KEY_MANUAL_VEHICLES = "manual_vehicles";
     private static final String KEY_KNOWN_VEHICLES = "known_vehicles";
+    private static final String MODEL_KEY_PREFIX = "model:";
 
     public interface Listener {
         void onVehiclesChanged();
@@ -157,7 +161,7 @@ public final class VehicleState {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         List<ActiveVehicle> saved = new ArrayList<>();
         for (String key : readStringSet(prefs, KEY_KNOWN_VEHICLES)) {
-            if (activeKeys.contains(key) || key.startsWith("pending:")) {
+            if (activeKeys.contains(key) || isProvisional(key)) {
                 continue;
             }
             String label = getCustomName(context, key);
@@ -174,6 +178,228 @@ public final class VehicleState {
         saved.sort((first, second) -> first.label.compareToIgnoreCase(second.label));
         result.addAll(saved);
         return result;
+    }
+
+    /** Builds the car model key. The year is left out so the key does not change. */
+    public static String modelKey(String manufacturer, String name) {
+        String maker = cleanModelPart(manufacturer).toLowerCase(Locale.US);
+        String model = cleanModelPart(name).toLowerCase(Locale.US);
+        if (maker.isEmpty() && model.isEmpty()) {
+            return "";
+        }
+        return MODEL_KEY_PREFIX + maker + "|" + model;
+    }
+
+    /**
+     * Returns the stable settings key for a connected car from the Bluetooth address
+     * and the car model, or an empty string if neither is known. Saved vehicles keep
+     * aliases for both signals, so a later connection that reports only one of them
+     * maps to the same vehicle. Duplicate saved entries are merged into one.
+     */
+    public static String resolveVehicleKey(Context context, String btAddress, String modelKey) {
+        init(context);
+        String address = normalizeBluetoothAddress(btAddress);
+        String btKey = address.isEmpty() ? "" : "bt:" + address;
+        String model = normalizeModelKey(modelKey);
+        if (btKey.isEmpty() && model.isEmpty()) {
+            return "";
+        }
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return !btKey.isEmpty() ? btKey : model;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Map<String, ?> all = prefs.getAll();
+        Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
+        Set<String> manual = readStringSet(prefs, KEY_MANUAL_VEHICLES);
+        Set<String> saved = new HashSet<>(known);
+        saved.addAll(manual);
+
+        String signature = model.isEmpty() ? "" : model.substring(MODEL_KEY_PREFIX.length());
+        String btAlias = address.isEmpty() ? "" : stringPref(all, KEY_ALIAS_BT_PREFIX + address);
+        String modelAlias = signature.isEmpty() ? ""
+                : stringPref(all, KEY_ALIAS_MODEL_PREFIX + signature);
+
+        String btMatch = "";
+        if (!address.isEmpty()) {
+            if (!btAlias.isEmpty()) {
+                btMatch = btAlias;
+            } else if (saved.contains(btKey)) {
+                btMatch = btKey;
+            }
+        }
+
+        List<String> modelMatches = new ArrayList<>();
+        if (!model.isEmpty()) {
+            if (!modelAlias.isEmpty()) {
+                modelMatches.add(modelAlias);
+            } else {
+                for (String key : saved) {
+                    if (key.startsWith(MODEL_KEY_PREFIX) && normalizeModelKey(key).equals(model)) {
+                        modelMatches.add(key);
+                    }
+                }
+                modelMatches.sort(String::compareTo);
+            }
+        }
+
+        String canonical;
+        if (!btKey.isEmpty()) {
+            canonical = !btMatch.isEmpty() ? btMatch : btKey;
+        } else {
+            canonical = modelMatches.isEmpty() ? model : modelMatches.get(0);
+        }
+
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean dirty = false;
+        List<String> merged = new ArrayList<>();
+        for (String match : modelMatches) {
+            if (match.equals(canonical) || hasBtAlias(all, match)) {
+                continue;
+            }
+            mergeVehicleData(prefs, editor, known, manual, match, canonical);
+            merged.add(match);
+            dirty = true;
+        }
+        boolean keepModelAlias = !modelAlias.isEmpty()
+                && !modelAlias.equals(canonical)
+                && !merged.contains(modelAlias);
+        if (!address.isEmpty() && !canonical.equals(btAlias)) {
+            editor.putString(KEY_ALIAS_BT_PREFIX + address, canonical);
+            dirty = true;
+        }
+        if (!model.isEmpty() && !keepModelAlias && !canonical.equals(modelAlias)) {
+            editor.putString(KEY_ALIAS_MODEL_PREFIX + signature, canonical);
+            dirty = true;
+        }
+        if (dirty) {
+            editor.apply();
+        }
+        if (!merged.isEmpty()) {
+            notifyListeners();
+        }
+        return canonical;
+    }
+
+    /** Links a saved manual vehicle to identity signals so later connections find it. */
+    public static void linkVehicleAlias(Context context, String vehicleKey, String btAddress,
+            String modelKey) {
+        init(context);
+        if (vehicleKey == null || vehicleKey.isEmpty()) {
+            return;
+        }
+        String address = normalizeBluetoothAddress(btAddress);
+        String model = normalizeModelKey(modelKey);
+        if (address.isEmpty() && model.isEmpty()) {
+            return;
+        }
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Map<String, ?> all = prefs.getAll();
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean dirty = false;
+        if (!address.isEmpty()) {
+            String key = KEY_ALIAS_BT_PREFIX + address;
+            if (stringPref(all, key).isEmpty()) {
+                editor.putString(key, vehicleKey);
+                dirty = true;
+            }
+        }
+        if (!model.isEmpty()) {
+            String key = KEY_ALIAS_MODEL_PREFIX + model.substring(MODEL_KEY_PREFIX.length());
+            if (stringPref(all, key).isEmpty()) {
+                editor.putString(key, vehicleKey);
+                dirty = true;
+            }
+        }
+        if (dirty) {
+            editor.apply();
+        }
+    }
+
+    /** Moves settings set on an unnamed pending connection to its resolved key. */
+    public static void migratePendingVehicle(Context context, String fromKey, String toKey) {
+        init(context);
+        if (fromKey == null || toKey == null || fromKey.equals(toKey)) {
+            return;
+        }
+        if (!fromKey.startsWith("pending:") || toKey.startsWith("pending:")) {
+            return;
+        }
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean moved = false;
+        String name = prefs.getString(KEY_NAME_PREFIX + fromKey, "");
+        if (name != null && !name.isEmpty()) {
+            String existing = prefs.getString(KEY_NAME_PREFIX + toKey, "");
+            if (existing == null || existing.isEmpty()) {
+                editor.putString(KEY_NAME_PREFIX + toKey, name);
+                moved = true;
+            }
+        }
+        long delay = prefs.getLong(KEY_DELAY_PREFIX + fromKey, 0L);
+        if (delay > 0L) {
+            if (!prefs.contains(KEY_DELAY_PREFIX + toKey)) {
+                editor.putLong(KEY_DELAY_PREFIX + toKey, clampDelay(delay));
+            }
+            moved = true;
+        }
+        editor.remove(KEY_NAME_PREFIX + fromKey);
+        editor.remove(KEY_DELAY_PREFIX + fromKey);
+        editor.remove(KEY_LABEL_PREFIX + fromKey);
+        if (moved) {
+            Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
+            if (known.add(toKey)) {
+                editor.putStringSet(KEY_KNOWN_VEHICLES, known);
+            }
+        }
+        editor.apply();
+        if (moved) {
+            notifyListeners();
+        }
+    }
+
+    /** Removes a vehicle and all of its saved settings. */
+    public static void removeVehicle(Context context, String vehicleKey) {
+        init(context);
+        if (vehicleKey == null || vehicleKey.isEmpty()) {
+            return;
+        }
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.remove(KEY_NAME_PREFIX + vehicleKey);
+        editor.remove(KEY_DELAY_PREFIX + vehicleKey);
+        editor.remove(KEY_LABEL_PREFIX + vehicleKey);
+        Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
+        if (known.remove(vehicleKey)) {
+            editor.putStringSet(KEY_KNOWN_VEHICLES, known);
+        }
+        Set<String> manual = readStringSet(prefs, KEY_MANUAL_VEHICLES);
+        if (manual.remove(vehicleKey)) {
+            editor.putStringSet(KEY_MANUAL_VEHICLES, manual);
+        }
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(KEY_ALIAS_BT_PREFIX) || key.startsWith(KEY_ALIAS_MODEL_PREFIX)) {
+                if (vehicleKey.equals(entry.getValue())) {
+                    editor.remove(key);
+                }
+            }
+        }
+        editor.apply();
+        resetActiveEntries(vehicleKey);
+        notifyListeners();
     }
 
     public static String getCustomName(Context context, String vehicleKey) {
@@ -200,7 +426,7 @@ public final class VehicleState {
         } else {
             editor.putString(KEY_NAME_PREFIX + vehicleKey, safe);
         }
-        if (!vehicleKey.startsWith("pending:")) {
+        if (!isProvisional(vehicleKey)) {
             Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
             boolean manual = readStringSet(prefs, KEY_MANUAL_VEHICLES).contains(vehicleKey);
             long delay = prefs.getLong(KEY_DELAY_PREFIX + vehicleKey, 0L);
@@ -309,7 +535,7 @@ public final class VehicleState {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
         editor.putLong(KEY_DELAY_PREFIX + vehicleKey, safe);
-        if (!vehicleKey.startsWith("pending:")) {
+        if (!isProvisional(vehicleKey)) {
             Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
             if (known.add(vehicleKey)) {
                 editor.putStringSet(KEY_KNOWN_VEHICLES, known);
@@ -346,6 +572,123 @@ public final class VehicleState {
         return ctx;
     }
 
+    private static boolean isProvisional(String vehicleKey) {
+        return vehicleKey == null
+                || vehicleKey.startsWith("pending:")
+                || vehicleKey.startsWith("session:");
+    }
+
+    private static String normalizeBluetoothAddress(String address) {
+        if (address == null) {
+            return "";
+        }
+        return address.trim().toUpperCase(Locale.US);
+    }
+
+    private static String cleanModelPart(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace('|', ' ').replace('\n', ' ').replace('\r', ' ')
+                .trim().replaceAll("\\s+", " ");
+    }
+
+    /** Normalizes a model key and drops a trailing numeric year from older keys. */
+    private static String normalizeModelKey(String key) {
+        if (key == null) {
+            return "";
+        }
+        String trimmed = key.trim();
+        if (!trimmed.startsWith(MODEL_KEY_PREFIX)) {
+            return "";
+        }
+        String body = trimmed.substring(MODEL_KEY_PREFIX.length()).trim();
+        String[] parts = body.split("\\|", -1);
+        if (parts.length >= 3) {
+            boolean yearTail = true;
+            for (int i = 2; i < parts.length; i++) {
+                String part = parts[i].trim();
+                if (part.isEmpty() || !part.matches("\\d+")) {
+                    yearTail = false;
+                    break;
+                }
+            }
+            if (yearTail) {
+                body = parts[0] + "|" + parts[1];
+            }
+        }
+        return MODEL_KEY_PREFIX + body.trim().toLowerCase(Locale.US);
+    }
+
+    private static String stringPref(Map<String, ?> all, String key) {
+        Object value = all.get(key);
+        return value instanceof String ? (String) value : "";
+    }
+
+    private static boolean hasBtAlias(Map<String, ?> all, String vehicleKey) {
+        if (vehicleKey == null || vehicleKey.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            if (entry.getKey().startsWith(KEY_ALIAS_BT_PREFIX)
+                    && vehicleKey.equals(entry.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Moves the saved settings of one key to another and removes the old key. */
+    private static void mergeVehicleData(SharedPreferences prefs, SharedPreferences.Editor editor,
+            Set<String> known, Set<String> manual, String fromKey, String toKey) {
+        if (fromKey == null || toKey == null || fromKey.equals(toKey)) {
+            return;
+        }
+        if (fromKey.startsWith("manual:") || isProvisional(fromKey)) {
+            return;
+        }
+        if (prefs.contains(KEY_DELAY_PREFIX + fromKey)) {
+            long delay = prefs.getLong(KEY_DELAY_PREFIX + fromKey, 0L);
+            if (delay > 0L && !prefs.contains(KEY_DELAY_PREFIX + toKey)) {
+                editor.putLong(KEY_DELAY_PREFIX + toKey, clampDelay(delay));
+            }
+            editor.remove(KEY_DELAY_PREFIX + fromKey);
+        }
+        String fromName = prefs.getString(KEY_NAME_PREFIX + fromKey, "");
+        if (fromName != null && !fromName.isEmpty()) {
+            String toName = prefs.getString(KEY_NAME_PREFIX + toKey, "");
+            if (toName == null || toName.isEmpty()) {
+                editor.putString(KEY_NAME_PREFIX + toKey, fromName);
+            }
+            editor.remove(KEY_NAME_PREFIX + fromKey);
+        }
+        String fromLabel = prefs.getString(KEY_LABEL_PREFIX + fromKey, "");
+        if (fromLabel != null && !fromLabel.isEmpty()) {
+            String toLabel = prefs.getString(KEY_LABEL_PREFIX + toKey, "");
+            if (toLabel == null || toLabel.isEmpty()) {
+                editor.putString(KEY_LABEL_PREFIX + toKey, fromLabel);
+            }
+            editor.remove(KEY_LABEL_PREFIX + fromKey);
+        }
+        if (known.remove(fromKey)) {
+            known.add(toKey);
+            editor.putStringSet(KEY_KNOWN_VEHICLES, known);
+        }
+        if (manual.remove(fromKey)) {
+            manual.add(toKey);
+            editor.putStringSet(KEY_MANUAL_VEHICLES, manual);
+        }
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(KEY_ALIAS_BT_PREFIX) || key.startsWith(KEY_ALIAS_MODEL_PREFIX)) {
+                if (fromKey.equals(entry.getValue())) {
+                    editor.putString(key, toKey);
+                }
+            }
+        }
+        rekeyActiveEntries(fromKey, toKey);
+    }
+
     private static Set<String> readStringSet(SharedPreferences prefs, String prefKey) {
         Set<String> stored = prefs.getStringSet(prefKey, null);
         Set<String> copy = new HashSet<>();
@@ -360,7 +703,7 @@ public final class VehicleState {
     }
 
     private static void persistLabel(Context context, String vehicleKey, String label) {
-        if (vehicleKey == null || vehicleKey.startsWith("pending:")) {
+        if (isProvisional(vehicleKey)) {
             return;
         }
         String safe = label == null ? "" : label.trim();
@@ -403,6 +746,23 @@ public final class VehicleState {
                 Entry entry = item.getValue();
                 if (entry != null && entry.vehicleKey.equals(oldKey)) {
                     item.setValue(new Entry(newKey, entry.label));
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static boolean resetActiveEntries(String vehicleKey) {
+        if (vehicleKey == null || vehicleKey.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        synchronized (LOCK) {
+            for (Map.Entry<Object, Entry> item : ACTIVE.entrySet()) {
+                Entry entry = item.getValue();
+                if (entry != null && entry.vehicleKey.equals(vehicleKey)) {
+                    item.setValue(new Entry("pending:" + UUID.randomUUID(), "Android Auto"));
                     changed = true;
                 }
             }

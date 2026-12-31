@@ -383,6 +383,9 @@ fun RoadTripApp() {
         onUseSavedVehicle = { key, savedKey ->
             VehicleState.useSavedVehicle(context, key, savedKey)
         },
+        onDeleteVehicle = { key ->
+            VehicleState.removeVehicle(context, key)
+        },
         onExitTrackpad = {
             inputEvents.trySend(TrackpadEvent.Up)
             activeAppPackage = null

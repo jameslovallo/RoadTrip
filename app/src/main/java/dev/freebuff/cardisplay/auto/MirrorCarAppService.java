@@ -18,6 +18,6 @@ public final class MirrorCarAppService extends CarAppService {
     @NonNull
     @Override
     public Session onCreateSession(@NonNull SessionInfo sessionInfo) {
-        return new MirrorSession(sessionInfo.getSessionId());
+        return new MirrorSession();
     }
 }
