@@ -135,7 +135,8 @@ sleeps. Stremio does not, so it goes silent when its activity is not visible. **
 Background** does not change this on Android 15 and newer. Keeping the virtual display on
 keeps Stremio's player visible and its audio playing.
 
-Turn off **Audio Passthrough** in Stremio for phone output. It sends raw AC3/DTS to an
+In Stremio, set **Internal player** to **Exo** and turn off **Audio Passthrough**. The VLC
+player can stay silent on the virtual display. Audio Passthrough sends raw AC3/DTS to an
 external receiver, and phones without that support play those streams with no sound.
 
 ## Architecture
