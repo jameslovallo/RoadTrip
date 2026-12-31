@@ -18,6 +18,7 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -33,6 +34,7 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
     private static final long CURSOR_IDLE_DELAY_MS = 1500L;
     private static final long CURSOR_FADE_MS = 300L;
     private static final long CURSOR_FRAME_MS = 16L;
+    private static final long CAPTURE_INTERVAL_MS = 32L;
 
     private static final String VERTEX_SHADER =
             "attribute vec4 aPosition;\n"
@@ -49,6 +51,23 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     + "precision mediump float;\n"
                     + "varying vec2 vTexCoord;\n"
                     + "uniform samplerExternalOES sTexture;\n"
+                    + "void main() {\n"
+                    + "    gl_FragColor = texture2D(sTexture, vTexCoord);\n"
+                    + "}\n";
+
+    private static final String VERTEX_SHADER_PLAIN =
+            "attribute vec4 aPosition;\n"
+                    + "attribute vec2 aTexCoord;\n"
+                    + "varying vec2 vTexCoord;\n"
+                    + "void main() {\n"
+                    + "    gl_Position = aPosition;\n"
+                    + "    vTexCoord = aTexCoord;\n"
+                    + "}\n";
+
+    private static final String FRAGMENT_SHADER_2D =
+            "precision mediump float;\n"
+                    + "varying vec2 vTexCoord;\n"
+                    + "uniform sampler2D sTexture;\n"
                     + "void main() {\n"
                     + "    gl_FragColor = texture2D(sTexture, vTexCoord);\n"
                     + "}\n";
@@ -78,6 +97,36 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
     private long cursorLastActivity;
     private float cursorAlpha;
     private volatile String initError;
+
+    // Video delay state. The render thread keeps a ring of offscreen frames.
+    private long videoDelayMs;
+    private boolean delayDirty = true;
+    private int inputProgram;
+    private int inputPositionLocation;
+    private int inputTexCoordLocation;
+    private int inputTexMatrixLocation;
+    private int inputTextureLocation;
+    private int blitProgram;
+    private int blitPositionLocation;
+    private int blitTexCoordLocation;
+    private int blitTextureLocation;
+    private int captureFbo;
+    private int ringWidth;
+    private int ringHeight;
+    private long lastCaptureAtMs;
+    private final ArrayDeque<DelayedFrame> pendingFrames = new ArrayDeque<>();
+    private final ArrayDeque<Integer> freeRingTextures = new ArrayDeque<>();
+    private DelayedFrame currentFrame;
+
+    private static final class DelayedFrame {
+        final int textureId;
+        final long capturedAtMs;
+
+        DelayedFrame(int textureId, long capturedAtMs) {
+            this.textureId = textureId;
+            this.capturedAtMs = capturedAtMs;
+        }
+    }
 
     public DisplayCompositor(Surface outputSurface, int outputWidth, int outputHeight,
             int inputWidth, int inputHeight, Rect viewport) {
@@ -129,6 +178,19 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
         synchronized (lock) {
             viewport.set(copy);
             viewportDirty = true;
+            lock.notifyAll();
+        }
+    }
+
+    /** Sets how long video frames are held before they are drawn. Zero disables the delay. */
+    public void setVideoDelayMs(long delayMs) {
+        long safe = Math.max(0L, Math.min(VehicleState.MAX_VIDEO_DELAY_MS, delayMs));
+        synchronized (lock) {
+            if (videoDelayMs == safe) {
+                return;
+            }
+            videoDelayMs = safe;
+            delayDirty = true;
             lock.notifyAll();
         }
     }
@@ -276,6 +338,11 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
             int texCoordLocation = GLES20.glGetAttribLocation(program, "aTexCoord");
             int texMatrixLocation = GLES20.glGetUniformLocation(program, "uTexMatrix");
             int textureLocation = GLES20.glGetUniformLocation(program, "sTexture");
+            inputProgram = program;
+            inputPositionLocation = positionLocation;
+            inputTexCoordLocation = texCoordLocation;
+            inputTexMatrixLocation = texMatrixLocation;
+            inputTextureLocation = textureLocation;
 
             int[] textures = new int[1];
             GLES20.glGenTextures(1, textures, 0);
@@ -322,6 +389,28 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     1f, 1f
             });
 
+            int blitVertexShader = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER_PLAIN);
+            int blitFragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER_2D);
+            blitProgram = GLES20.glCreateProgram();
+            GLES20.glAttachShader(blitProgram, blitVertexShader);
+            GLES20.glAttachShader(blitProgram, blitFragmentShader);
+            GLES20.glLinkProgram(blitProgram);
+            int[] blitLinked = new int[1];
+            GLES20.glGetProgramiv(blitProgram, GLES20.GL_LINK_STATUS, blitLinked, 0);
+            if (blitLinked[0] == 0) {
+                throw new IllegalStateException("Blit program link failed: "
+                        + GLES20.glGetProgramInfoLog(blitProgram));
+            }
+            GLES20.glDeleteShader(blitVertexShader);
+            GLES20.glDeleteShader(blitFragmentShader);
+            blitPositionLocation = GLES20.glGetAttribLocation(blitProgram, "aPosition");
+            blitTexCoordLocation = GLES20.glGetAttribLocation(blitProgram, "aTexCoord");
+            blitTextureLocation = GLES20.glGetUniformLocation(blitProgram, "sTexture");
+
+            int[] framebuffers = new int[1];
+            GLES20.glGenFramebuffers(1, framebuffers, 0);
+            captureFbo = framebuffers[0];
+
             synchronized (lock) {
                 surfaceTexture = texture;
                 inputSurface = textureSurface;
@@ -331,6 +420,7 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
 
             float[] texMatrix = new float[16];
             boolean haveFrame = false;
+            long activeDelayMs = 0L;
 
             GLES20.glDisable(GLES20.GL_BLEND);
             GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -351,12 +441,14 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 float cursorAlphaNow;
                 int cursorInputWidth;
                 int cursorInputHeight;
+                long delayMsNow;
+                boolean delayChangedNow;
                 synchronized (lock) {
                     while (true) {
                         if (!running) {
                             break;
                         }
-                        if (frameAvailable || viewportDirty || cursorDirty) {
+                        if (frameAvailable || viewportDirty || cursorDirty || delayDirty) {
                             break;
                         }
                         long now = SystemClock.uptimeMillis();
@@ -372,8 +464,19 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                                 fadeDue = true;
                             }
                         }
+                        boolean delayedDue = false;
+                        if (activeDelayMs > 0L && !pendingFrames.isEmpty()) {
+                            long dueAt = pendingFrames.peekFirst().capturedAtMs
+                                    + activeDelayMs;
+                            long remaining = dueAt - now;
+                            if (remaining <= 0L) {
+                                delayedDue = true;
+                            } else {
+                                waitMs = Math.min(waitMs, remaining);
+                            }
+                        }
                         lock.wait(waitMs);
-                        if (fadeDue) {
+                        if (fadeDue || delayedDue) {
                             break;
                         }
                     }
@@ -399,6 +502,9 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     frameAvailable = false;
                     viewportDirty = false;
                     cursorDirty = false;
+                    delayMsNow = videoDelayMs;
+                    delayChangedNow = delayDirty;
+                    delayDirty = false;
                     drawRect = new Rect(viewport);
                     cursorVisibleNow = cursorVisible;
                     cursorXNow = cursorX;
@@ -407,13 +513,14 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     cursorInputWidth = inputWidth;
                     cursorInputHeight = inputHeight;
                 }
-                if (!redraw) {
-                    continue;
+                if (delayChangedNow || delayMsNow != activeDelayMs) {
+                    if (delayMsNow <= 0L) {
+                        releaseDelayedFrames();
+                        trimFreeRingTextures(0L);
+                    }
+                    activeDelayMs = delayMsNow;
+                    redraw = true;
                 }
-
-                GLES20.glViewport(0, 0, outputWidth, outputHeight);
-                GLES20.glClearColor(0f, 0f, 0f, 1f);
-                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
                 if (newFrame) {
                     texture.updateTexImage();
@@ -421,30 +528,79 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                     haveFrame = true;
                 }
 
+                boolean frameChanged = false;
+                if (activeDelayMs > 0L && haveFrame) {
+                    long now = SystemClock.uptimeMillis();
+                    boolean sizeMismatch = ringWidth != cursorInputWidth
+                            || ringHeight != cursorInputHeight;
+                    boolean ringEmpty = currentFrame == null && pendingFrames.isEmpty();
+                    boolean dueCapture = now - lastCaptureAtMs >= CAPTURE_INTERVAL_MS;
+                    if (ringEmpty || (newFrame && (dueCapture || sizeMismatch))) {
+                        DelayedFrame captured = captureDelayedFrame(textureId, texMatrix,
+                                cursorInputWidth, cursorInputHeight, positions, texCoords);
+                        if (captured != null) {
+                            lastCaptureAtMs = captured.capturedAtMs;
+                            if (currentFrame == null && pendingFrames.isEmpty()) {
+                                currentFrame = captured;
+                                frameChanged = true;
+                            } else {
+                                pendingFrames.addLast(captured);
+                            }
+                        }
+                    }
+                    long nowPresent = SystemClock.uptimeMillis();
+                    while (!pendingFrames.isEmpty()
+                            && pendingFrames.peekFirst().capturedAtMs + activeDelayMs
+                                    <= nowPresent) {
+                        DelayedFrame next = pendingFrames.pollFirst();
+                        if (currentFrame != null) {
+                            recycleRingTexture(currentFrame.textureId);
+                        }
+                        currentFrame = next;
+                        frameChanged = true;
+                    }
+                    prunePendingFrames((int) activeDelayMs);
+                    trimFreeRingTextures(activeDelayMs);
+                }
+
+                if (!redraw && !frameChanged) {
+                    continue;
+                }
+
+                GLES20.glViewport(0, 0, outputWidth, outputHeight);
+                GLES20.glClearColor(0f, 0f, 0f, 1f);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
                 if (haveFrame && !drawRect.isEmpty()) {
                     // GL viewport origin is bottom-left; Rect uses top-left coordinates.
                     int vx = drawRect.left;
                     int vy = outputHeight - drawRect.bottom;
                     GLES20.glViewport(vx, vy, drawRect.width(), drawRect.height());
-                    GLES20.glUseProgram(program);
-                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
-                    GLES20.glUniform1i(textureLocation, 0);
-                    GLES20.glUniformMatrix4fv(texMatrixLocation, 1, false, texMatrix, 0);
+                    if (activeDelayMs > 0L) {
+                        if (currentFrame != null) {
+                            drawRingFrame(currentFrame.textureId, positions, texCoords);
+                        }
+                    } else {
+                        GLES20.glUseProgram(program);
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+                        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
+                        GLES20.glUniform1i(textureLocation, 0);
+                        GLES20.glUniformMatrix4fv(texMatrixLocation, 1, false, texMatrix, 0);
 
-                    positions.position(0);
-                    GLES20.glEnableVertexAttribArray(positionLocation);
-                    GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT,
-                            false, 0, positions);
-                    texCoords.position(0);
-                    GLES20.glEnableVertexAttribArray(texCoordLocation);
-                    GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT,
-                            false, 0, texCoords);
+                        positions.position(0);
+                        GLES20.glEnableVertexAttribArray(positionLocation);
+                        GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT,
+                                false, 0, positions);
+                        texCoords.position(0);
+                        GLES20.glEnableVertexAttribArray(texCoordLocation);
+                        GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT,
+                                false, 0, texCoords);
 
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-                    GLES20.glDisableVertexAttribArray(positionLocation);
-                    GLES20.glDisableVertexAttribArray(texCoordLocation);
-                    GLES20.glUseProgram(0);
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                        GLES20.glDisableVertexAttribArray(positionLocation);
+                        GLES20.glDisableVertexAttribArray(texCoordLocation);
+                        GLES20.glUseProgram(0);
+                    }
                     if (cursorRenderer != null && cursorVisibleNow && cursorAlphaNow > 0.001f) {
                         // The GL viewport is the display area, so the pointer clips to it.
                         cursorRenderer.draw(drawRect.width(), drawRect.height(),
@@ -475,6 +631,15 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 }
                 if (program != 0) {
                     GLES20.glDeleteProgram(program);
+                }
+                if (blitProgram != 0) {
+                    GLES20.glDeleteProgram(blitProgram);
+                    blitProgram = 0;
+                }
+                deleteAllRingTextures();
+                if (captureFbo != 0) {
+                    GLES20.glDeleteFramebuffers(1, new int[] {captureFbo}, 0);
+                    captureFbo = 0;
                 }
                 if (textureId != 0) {
                     GLES20.glDeleteTextures(1, new int[] {textureId}, 0);
@@ -509,6 +674,148 @@ public final class DisplayCompositor implements SurfaceTexture.OnFrameAvailableL
                 surfaceTexture = null;
                 inputSurface = null;
             }
+        }
+    }
+
+    private DelayedFrame captureDelayedFrame(int externalTextureId, float[] texMatrix,
+            int width, int height, FloatBuffer positions, FloatBuffer texCoords) {
+        if (width <= 0 || height <= 0 || captureFbo == 0) {
+            return null;
+        }
+        if (ringWidth != width || ringHeight != height) {
+            deleteAllRingTextures();
+            ringWidth = width;
+            ringHeight = height;
+        }
+        int texture = acquireRingTexture();
+        if (texture == 0) {
+            return null;
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, captureFbo);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER,
+                GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texture, 0);
+        if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+                != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            recycleRingTexture(texture);
+            return null;
+        }
+        GLES20.glViewport(0, 0, width, height);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glUseProgram(inputProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTextureId);
+        GLES20.glUniform1i(inputTextureLocation, 0);
+        GLES20.glUniformMatrix4fv(inputTexMatrixLocation, 1, false, texMatrix, 0);
+        positions.position(0);
+        GLES20.glEnableVertexAttribArray(inputPositionLocation);
+        GLES20.glVertexAttribPointer(inputPositionLocation, 2, GLES20.GL_FLOAT,
+                false, 0, positions);
+        texCoords.position(0);
+        GLES20.glEnableVertexAttribArray(inputTexCoordLocation);
+        GLES20.glVertexAttribPointer(inputTexCoordLocation, 2, GLES20.GL_FLOAT,
+                false, 0, texCoords);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(inputPositionLocation);
+        GLES20.glDisableVertexAttribArray(inputTexCoordLocation);
+        GLES20.glUseProgram(0);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER,
+                GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, 0, 0);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        return new DelayedFrame(texture, SystemClock.uptimeMillis());
+    }
+
+    private void drawRingFrame(int texture, FloatBuffer positions, FloatBuffer texCoords) {
+        GLES20.glUseProgram(blitProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
+        GLES20.glUniform1i(blitTextureLocation, 0);
+        positions.position(0);
+        GLES20.glEnableVertexAttribArray(blitPositionLocation);
+        GLES20.glVertexAttribPointer(blitPositionLocation, 2, GLES20.GL_FLOAT,
+                false, 0, positions);
+        texCoords.position(0);
+        GLES20.glEnableVertexAttribArray(blitTexCoordLocation);
+        GLES20.glVertexAttribPointer(blitTexCoordLocation, 2, GLES20.GL_FLOAT,
+                false, 0, texCoords);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(blitPositionLocation);
+        GLES20.glDisableVertexAttribArray(blitTexCoordLocation);
+        GLES20.glUseProgram(0);
+    }
+
+    private int acquireRingTexture() {
+        if (!freeRingTextures.isEmpty()) {
+            return freeRingTextures.pollFirst();
+        }
+        int[] ids = new int[1];
+        GLES20.glGenTextures(1, ids, 0);
+        int texture = ids[0];
+        if (texture == 0) {
+            return 0;
+        }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                ringWidth, ringHeight, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        return texture;
+    }
+
+    private void recycleRingTexture(int texture) {
+        if (texture != 0) {
+            freeRingTextures.addLast(texture);
+        }
+    }
+
+    private void deleteRingTexture(int texture) {
+        if (texture != 0) {
+            GLES20.glDeleteTextures(1, new int[] {texture}, 0);
+        }
+    }
+
+    private void releaseDelayedFrames() {
+        while (!pendingFrames.isEmpty()) {
+            recycleRingTexture(pendingFrames.pollFirst().textureId);
+        }
+        if (currentFrame != null) {
+            recycleRingTexture(currentFrame.textureId);
+            currentFrame = null;
+        }
+    }
+
+    private void deleteAllRingTextures() {
+        releaseDelayedFrames();
+        while (!freeRingTextures.isEmpty()) {
+            deleteRingTexture(freeRingTextures.pollFirst());
+        }
+    }
+
+    private void prunePendingFrames(int delayMs) {
+        if (delayMs <= 0) {
+            return;
+        }
+        int capacity = (int) ((delayMs + CAPTURE_INTERVAL_MS - 1L) / CAPTURE_INTERVAL_MS) + 4;
+        while (pendingFrames.size() > capacity) {
+            recycleRingTexture(pendingFrames.pollFirst().textureId);
+        }
+    }
+
+    private void trimFreeRingTextures(long delayMs) {
+        int maxFree = delayMs <= 0L ? 0
+                : (int) ((delayMs + CAPTURE_INTERVAL_MS - 1L) / CAPTURE_INTERVAL_MS) + 5;
+        while (freeRingTextures.size() > maxFree) {
+            deleteRingTexture(freeRingTextures.pollFirst());
         }
     }
 

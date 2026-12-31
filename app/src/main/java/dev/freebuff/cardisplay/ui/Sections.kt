@@ -139,7 +139,7 @@ private fun AppRow(
 }
 
 @Composable
-private fun SectionCard(
+internal fun SectionCard(
     title: String,
     content: @Composable () -> Unit,
 ) {

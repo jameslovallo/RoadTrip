@@ -123,6 +123,15 @@ release. Uninstall the old app first, or add the release keystore.
 8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
    the phone's main screen, not on the virtual display. Keep the phone unlocked so the
    keyboard can show.
+9. Vehicles: tap **Vehicles** in the top bar on the right. The Vehicles screen lists the
+   connected Android Auto sessions and has a **Video delay** slider for each one. The
+   delay holds the mirrored video from 0 to 1000 ms to match late audio, for example over
+   Bluetooth. The app saves the delay for each vehicle. The app names a vehicle from the
+   Bluetooth device of the connected car, and uses "Android Auto" when no Bluetooth car
+   device is connected. Use the top bar arrow or the system back gesture to close the
+   screen. The screen slides in and out from the right side. All screens use a fixed top
+   bar, draw behind the transparent status bar, and keep scrollable content out of the
+   bottom system gesture area.
 
 ## Audio
 
@@ -167,7 +176,9 @@ Key source files:
 - `app/src/main/java/dev/freebuff/cardisplay/InputInjector.java` — touch, swipe, pinch
   injection into one display.
 - `app/src/main/java/dev/freebuff/cardisplay/DisplayCompositor.java` — SurfaceTexture to
-  AA surface renderer with an explicit viewport.
+  AA surface renderer with an explicit viewport and a delayed video frame ring.
+- `app/src/main/java/dev/freebuff/cardisplay/VehicleState.java` — connected Android Auto
+  sessions and saved per-vehicle video delay.
 - `app/src/main/java/dev/freebuff/cardisplay/auto/MirrorScreen.java` — Android Auto surface,
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.
@@ -176,13 +187,19 @@ Key source files:
 - `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripScreen.kt` — Compose screen layout and
   status card.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/Sections.kt` — Compose control sections.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/VehiclesScreen.kt` — Vehicles screen with
+  one video delay slider per connected vehicle.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripStatus.kt` — status snapshot for the UI.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/Theme.kt` — Material 3 Expressive theme.
 
 The phone-side UI uses Kotlin, Jetpack Compose, and Material 3 Expressive
 (`MaterialExpressiveTheme`, `MotionScheme.expressive()`, `ButtonGroup`, `ToggleButton`,
-`LargeFlexibleTopAppBar`). The Android Auto screen stays on the Car App Library
+fixed `TopAppBar`). The Android Auto screen stays on the Car App Library
 `NavigationTemplate`, because the car host draws that UI, not the app.
+
+The video delay copies each captured frame into an offscreen GL texture with a capture
+time. The render loop draws the newest frame whose capture time is at least the delay old.
+Frames are stored at about 30 fps, so a 1000 ms delay uses about 32 textures.
 
 Display flags follow scrcpy's new-display code: public, presentation, own-content-only,
 supports-touch, destroy-content-on-removal; on Android 13+ also trusted, own display group,

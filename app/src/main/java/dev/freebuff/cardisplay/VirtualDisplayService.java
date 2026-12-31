@@ -1,5 +1,8 @@
 package dev.freebuff.cardisplay;
 
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -745,6 +748,52 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
     @Override
     public float[] getCursorPosition() {
         return inputInjector.getCursorPosition();
+    }
+
+    /**
+     * Returns "address\nname" for the Bluetooth device that looks like the connected car,
+     * or an empty string if none is found. Shell UID has BLUETOOTH_CONNECT.
+     */
+    @Override
+    public String getVehicleBluetoothInfo() {
+        Context context = shellContext != null ? shellContext : appContext;
+        if (context == null) {
+            return "";
+        }
+        try {
+            BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+            if (manager == null) {
+                return "";
+            }
+            int[] profiles = { BluetoothProfile.HEADSET, BluetoothProfile.A2DP };
+            for (int profile : profiles) {
+                List<BluetoothDevice> devices = manager.getConnectedDevices(profile);
+                if (devices == null) {
+                    continue;
+                }
+                for (BluetoothDevice device : devices) {
+                    if (device == null) {
+                        continue;
+                    }
+                    String address = device.getAddress();
+                    if (address == null || address.isEmpty()) {
+                        continue;
+                    }
+                    String name = "";
+                    try {
+                        String raw = device.getName();
+                        if (raw != null) {
+                            name = raw.replace('\n', ' ').replace('\r', ' ').trim();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return address + "\n" + name;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Bluetooth vehicle lookup failed", t);
+        }
+        return "";
     }
 
     @Override

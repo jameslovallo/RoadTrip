@@ -1,41 +1,52 @@
 package dev.freebuff.cardisplay.ui
 
-import android.os.Build
-import android.view.WindowInsets as AndroidWindowInsets
-import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import dev.freebuff.cardisplay.VehicleState
 
 @Composable
 internal fun RoadTripScreen(
     status: RoadTripStatus,
     apps: List<AppEntry>,
     favorites: Set<String>,
+    vehicles: List<VehicleState.ActiveVehicle>,
     activeAppPackage: String?,
     snackbarHostState: SnackbarHostState,
     onGrantOrConnect: () -> Unit,
@@ -44,6 +55,7 @@ internal fun RoadTripScreen(
     onUpdate: () -> Unit,
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onSetVehicleDelay: (String, Long) -> Unit,
     onExitTrackpad: () -> Unit,
     onAndroidBack: () -> Unit,
     onTrackpadMove: (Float, Float) -> Unit,
@@ -68,31 +80,82 @@ internal fun RoadTripScreen(
         )
         return
     }
-    val scrollBehavior =
-        TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    val safePadding = rememberSafeAreaPadding()
+    var showVehicles by remember { mutableStateOf(false) }
+    BackHandler(enabled = showVehicles) { showVehicles = false }
     Box(
         modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        MainScreen(
+            status = status,
+            apps = apps,
+            favorites = favorites,
+            snackbarHostState = snackbarHostState,
+            onGrantOrConnect = onGrantOrConnect,
+            updateBusy = updateBusy,
+            updateLabel = updateLabel,
+            onUpdate = onUpdate,
+            onLaunch = onLaunch,
+            onToggleFavorite = onToggleFavorite,
+            onOpenVehicles = { showVehicles = true },
+        )
+        AnimatedVisibility(
+            visible = showVehicles,
+            enter = slideInHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+            ) { it },
+            exit = slideOutHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+            ) { it },
+        ) {
+            VehiclesScreen(
+                vehicles = vehicles,
+                onBack = { showVehicles = false },
+                onSetDelay = onSetVehicleDelay,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MainScreen(
+    status: RoadTripStatus,
+    apps: List<AppEntry>,
+    favorites: Set<String>,
+    snackbarHostState: SnackbarHostState,
+    onGrantOrConnect: () -> Unit,
+    updateBusy: Boolean,
+    updateLabel: String?,
+    onUpdate: () -> Unit,
+    onLaunch: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onOpenVehicles: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(safePadding)
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(systemGestureInsets()),
             containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = ComposeWindowInsets(0, 0, 0, 0),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                LargeFlexibleTopAppBar(
+                TopAppBar(
                     title = { Text("RoadTrip") },
-                    windowInsets = ComposeWindowInsets(0, 0, 0, 0),
-                    scrollBehavior = scrollBehavior,
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
+                    actions = {
+                        TextButton(onClick = onOpenVehicles) {
+                            Text("Vehicles")
+                        }
+                    },
+                    windowInsets = WindowInsets.statusBars.only(WindowInsetsSides.Top),
+                    colors = roadTripTopAppBarColors(),
                 )
             },
         ) { innerPadding ->
@@ -139,53 +202,19 @@ internal fun RoadTripScreen(
     }
 }
 
+/** Insets at the bottom that belong to system navigation gestures. */
 @Composable
-internal fun rememberSafeAreaPadding(): PaddingValues {
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val view = LocalView.current
-    return remember(configuration) {
-        val density = context.resources.displayMetrics.density
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val windowManager = context.getSystemService(WindowManager::class.java)
-            val metrics = windowManager?.currentWindowMetrics
-            if (metrics == null) {
-                PaddingValues(0.dp)
-            } else {
-                val bounds = metrics.bounds
-                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                    AndroidWindowInsets.Type.systemBars() or
-                        AndroidWindowInsets.Type.displayCutout()
-                )
-                val safeWidth = bounds.width() - insets.left - insets.right
-                val safeHeight = bounds.height() - insets.top - insets.bottom
-                if (safeWidth <= 0 || safeHeight <= 0) {
-                    PaddingValues(0.dp)
-                } else {
-                    PaddingValues(
-                        start = (insets.left / density).dp,
-                        top = (insets.top / density).dp,
-                        end = (insets.right / density).dp,
-                        bottom = (insets.bottom / density).dp,
-                    )
-                }
-            }
-        } else {
-            val insets = view.rootWindowInsets
-            if (insets == null) {
-                PaddingValues(0.dp)
-            } else {
-                @Suppress("DEPRECATION")
-                PaddingValues(
-                    start = (insets.systemWindowInsetLeft / density).dp,
-                    top = (insets.systemWindowInsetTop / density).dp,
-                    end = (insets.systemWindowInsetRight / density).dp,
-                    bottom = (insets.systemWindowInsetBottom / density).dp,
-                )
-            }
-        }
-    }
+internal fun systemGestureInsets(): WindowInsets {
+    return WindowInsets.navigationBars
+        .only(WindowInsetsSides.Bottom)
+        .union(WindowInsets.systemGestures.only(WindowInsetsSides.Bottom))
 }
+
+@Composable
+internal fun roadTripTopAppBarColors() = TopAppBarDefaults.topAppBarColors(
+    containerColor = MaterialTheme.colorScheme.surface,
+    scrolledContainerColor = MaterialTheme.colorScheme.surface,
+)
 
 @Composable
 private fun SectionHeader(text: String) {

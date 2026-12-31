@@ -14,6 +14,7 @@ interface IVirtualDisplayService {
 
     String launchHome();
     String launchApp(String packageName);
+    String getVehicleBluetoothInfo();
 
     boolean touchDown(float x, float y);
     boolean touchMove(float x, float y);

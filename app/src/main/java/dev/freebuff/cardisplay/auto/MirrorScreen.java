@@ -29,6 +29,7 @@ import dev.freebuff.cardisplay.DisplayCompositor;
 import dev.freebuff.cardisplay.IVirtualDisplayService;
 import dev.freebuff.cardisplay.ShizukuManager;
 import dev.freebuff.cardisplay.TrackpadCursorState;
+import dev.freebuff.cardisplay.VehicleState;
 
 /**
  * NavigationTemplate screen that shows a Shizuku-owned virtual display and forwards touch.
@@ -54,6 +55,8 @@ public final class MirrorScreen extends Screen
         return thread;
     });
     private final TrackpadCursorState.Listener cursorListener;
+    private final VehicleState.Listener vehicleListener;
+    private final String sessionId;
 
     private final Rect visibleArea = new Rect();
     private final Rect stableArea = new Rect();
@@ -70,6 +73,13 @@ public final class MirrorScreen extends Screen
     private boolean pendingAttach;
     private boolean destroyed;
     private PowerManager.WakeLock wakeLock;
+    private String vehicleKey;
+    private String vehicleLabel;
+    private long vehicleDelayMs;
+    private boolean vehicleIdentityChecking;
+    private boolean vehicleIdentityResolved;
+    private boolean vehicleLookupScheduled;
+    private int vehicleLookupAttempts;
     private boolean cursorVisible;
     private float cursorXFraction = 0.5f;
     private float cursorYFraction = 0.5f;
@@ -90,8 +100,20 @@ public final class MirrorScreen extends Screen
         }
     };
 
-    public MirrorScreen(@NonNull CarContext carContext) {
+    public MirrorScreen(@NonNull CarContext carContext, @NonNull String sessionId) {
         super(carContext);
+        this.sessionId = sessionId != null && !sessionId.isEmpty() ? sessionId : "main";
+        vehicleKey = "session:" + this.sessionId;
+        vehicleLabel = "Android Auto";
+        vehicleDelayMs = VehicleState.getDelay(carContext, vehicleKey);
+        VehicleState.register(carContext, this, vehicleKey, vehicleLabel);
+        vehicleListener = () -> main.post(() -> {
+            if (destroyed) {
+                return;
+            }
+            applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
+        });
+        VehicleState.addListener(vehicleListener);
         cursorListener = (visible, xFraction, yFraction) -> main.post(() -> {
             if (destroyed) {
                 return;
@@ -107,6 +129,7 @@ public final class MirrorScreen extends Screen
         ShizukuManager.get().init(carContext);
         TrackpadCursorState.setListener(cursorListener);
         ShizukuManager.get().addListener(this);
+        startVehicleIdentityLookup();
         getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
             if (event == Lifecycle.Event.ON_DESTROY) {
                 cleanup();
@@ -127,7 +150,11 @@ public final class MirrorScreen extends Screen
 
     @Override
     public void onHelperStateChanged() {
-        if (destroyed || compositor == null || aaSurface == null) {
+        if (destroyed) {
+            return;
+        }
+        startVehicleIdentityLookup();
+        if (compositor == null || aaSurface == null) {
             return;
         }
         if (ShizukuManager.get().getService() == null) {
@@ -402,6 +429,7 @@ public final class MirrorScreen extends Screen
             displayDpi = dpi;
             viewport.set(area);
             applyCursorConfig();
+            compositor.setVideoDelayMs(vehicleDelayMs);
         } catch (Throwable t) {
             compositor = null;
             Log.e(TAG, "Could not create compositor", t);
@@ -427,6 +455,7 @@ public final class MirrorScreen extends Screen
         displayDpi = dpi;
         viewport.set(area);
         applyCursorConfig();
+        compositor.setVideoDelayMs(vehicleDelayMs);
         dragging = false;
         pendingAttach = true;
         if (old != null) {
@@ -516,12 +545,99 @@ public final class MirrorScreen extends Screen
             return;
         }
         destroyed = true;
+        VehicleState.removeListener(vehicleListener);
+        VehicleState.unregister(this);
         teardownDisplay(true, true);
         releaseWakeLock();
         TrackpadCursorState.setListener(null);
         cursorVisible = false;
         ShizukuManager.get().removeListener(this);
         io.shutdownNow();
+    }
+
+    private void applyVehicleDelay(long delayMs) {
+        long safe = Math.max(0L, Math.min(VehicleState.MAX_VIDEO_DELAY_MS, delayMs));
+        if (safe == vehicleDelayMs) {
+            return;
+        }
+        vehicleDelayMs = safe;
+        if (compositor != null) {
+            compositor.setVideoDelayMs(safe);
+        }
+    }
+
+    private void startVehicleIdentityLookup() {
+        if (destroyed || vehicleIdentityResolved || vehicleIdentityChecking) {
+            return;
+        }
+        final IVirtualDisplayService service = ShizukuManager.get().getService();
+        if (service == null) {
+            return;
+        }
+        vehicleIdentityChecking = true;
+        try {
+            io.execute(() -> {
+                String info = "";
+                try {
+                    String result = service.getVehicleBluetoothInfo();
+                    if (result != null) {
+                        info = result;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Vehicle identity lookup failed", t);
+                }
+                final String result = info;
+                main.post(() -> {
+                    vehicleIdentityChecking = false;
+                    if (destroyed) {
+                        return;
+                    }
+                    if (!handleVehicleInfo(result)) {
+                        scheduleVehicleLookupRetry();
+                    }
+                });
+            });
+        } catch (Throwable t) {
+            vehicleIdentityChecking = false;
+            Log.d(TAG, "Vehicle identity task rejected: " + t);
+        }
+    }
+
+    private boolean handleVehicleInfo(String info) {
+        if (info == null || info.isEmpty()) {
+            return false;
+        }
+        String[] parts = info.split("\n", 2);
+        String address = parts[0] != null ? parts[0].trim() : "";
+        String name = parts.length > 1 && parts[1] != null ? parts[1].trim() : "";
+        if (address.isEmpty()) {
+            return false;
+        }
+        vehicleIdentityResolved = true;
+        String nextKey = "bt:" + address;
+        String nextLabel = name.isEmpty() ? "Bluetooth car" : name;
+        if (!nextKey.equals(vehicleKey) || !nextLabel.equals(vehicleLabel)) {
+            vehicleKey = nextKey;
+            vehicleLabel = nextLabel;
+            VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
+            applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
+        }
+        return true;
+    }
+
+    private void scheduleVehicleLookupRetry() {
+        if (destroyed || vehicleIdentityResolved || vehicleLookupScheduled) {
+            return;
+        }
+        if (vehicleLookupAttempts >= 10) {
+            return;
+        }
+        vehicleLookupScheduled = true;
+        vehicleLookupAttempts++;
+        main.postDelayed(() -> {
+            vehicleLookupScheduled = false;
+            startVehicleIdentityLookup();
+        }, 3000L);
     }
 
     private void launchHomeOnHelper() {

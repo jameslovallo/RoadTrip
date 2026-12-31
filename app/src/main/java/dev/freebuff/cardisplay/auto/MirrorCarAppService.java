@@ -3,6 +3,7 @@ package dev.freebuff.cardisplay.auto;
 import androidx.annotation.NonNull;
 import androidx.car.app.CarAppService;
 import androidx.car.app.Session;
+import androidx.car.app.SessionInfo;
 import androidx.car.app.validation.HostValidator;
 
 /** Android Auto entry point for the surface-based navigation app. */
@@ -16,7 +17,7 @@ public final class MirrorCarAppService extends CarAppService {
 
     @NonNull
     @Override
-    public Session onCreateSession() {
-        return new MirrorSession();
+    public Session onCreateSession(@NonNull SessionInfo sessionInfo) {
+        return new MirrorSession(sessionInfo.getSessionId());
     }
 }

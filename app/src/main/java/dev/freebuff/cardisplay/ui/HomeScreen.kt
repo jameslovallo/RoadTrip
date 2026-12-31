@@ -21,6 +21,7 @@ import dev.freebuff.cardisplay.BuildConfig
 import dev.freebuff.cardisplay.GitHubUpdater
 import dev.freebuff.cardisplay.ShizukuManager
 import dev.freebuff.cardisplay.TrackpadCursorState
+import dev.freebuff.cardisplay.VehicleState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ fun RoadTripApp() {
     }
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var resumeTick by remember { mutableStateOf(0) }
+    var vehicles by remember { mutableStateOf(VehicleState.snapshot(context)) }
     val inputEvents = remember { Channel<TrackpadEvent>(Channel.UNLIMITED) }
 
     fun refresh() {
@@ -284,6 +286,7 @@ fun RoadTripApp() {
             if (event == Lifecycle.Event.ON_RESUME) {
                 refresh()
                 installedAsPlayStore = ApkInstaller.isInstalledAsPlayStore(context)
+                vehicles = VehicleState.snapshot(context)
                 resumeTick++
             }
         }
@@ -297,6 +300,15 @@ fun RoadTripApp() {
     DisposableEffect(Unit) {
         ShizukuManager.get().addListener(helperListener)
         onDispose { ShizukuManager.get().removeListener(helperListener) }
+    }
+
+    DisposableEffect(Unit) {
+        val listener = VehicleState.Listener {
+            vehicles = VehicleState.snapshot(context)
+        }
+        VehicleState.addListener(listener)
+        vehicles = VehicleState.snapshot(context)
+        onDispose { VehicleState.removeListener(listener) }
     }
 
     LaunchedEffect(Unit) {
@@ -329,6 +341,7 @@ fun RoadTripApp() {
         status = status,
         apps = apps,
         favorites = favorites,
+        vehicles = vehicles,
         activeAppPackage = activeAppPackage,
         snackbarHostState = snackbarHostState,
         onGrantOrConnect = { onGrantOrConnect() },
@@ -339,6 +352,9 @@ fun RoadTripApp() {
         },
         onLaunch = { launchOnDisplay(it) },
         onToggleFavorite = { toggleFavorite(it) },
+        onSetVehicleDelay = { key, delayMs ->
+            VehicleState.setDelay(context, key, delayMs)
+        },
         onExitTrackpad = {
             inputEvents.trySend(TrackpadEvent.Up)
             activeAppPackage = null
