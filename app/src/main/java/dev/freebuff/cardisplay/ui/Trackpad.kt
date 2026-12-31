@@ -7,6 +7,7 @@ package dev.freebuff.cardisplay.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -221,6 +222,7 @@ private fun TrackpadSurface(
         modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 val width = size.width.toFloat().coerceAtLeast(1f)
