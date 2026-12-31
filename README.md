@@ -135,9 +135,10 @@ release. Uninstall the old app first, or add the release keystore.
    Tap the trash icon on a vehicle card, then **Delete**, to remove the vehicle and its
    saved settings. If the vehicle is connected now, it stays as an unnamed connection
    until it disconnects. Use the top bar arrow or the system back gesture to close the
-   screen. The screen slides in and out from the right side. All screens use a fixed top
-   bar, draw behind the transparent status bar, and keep scrollable content out of the
-   bottom system gesture area.
+   screen. The screen slides    in and out from the right side. All screens use a fixed top
+   bar and draw behind the transparent status bar. The home screen app list draws behind
+   the bottom system bar; touches in that bar area do not scroll the list. Other screens
+   keep scrollable content out of the bottom system gesture area.
 10. Vehicle names and fallback: the app tries to identify the connected car in this order:
     the Bluetooth address of the connected car device (the app prefers a car audio
     device over headphones), then the car model from the Android Auto host
