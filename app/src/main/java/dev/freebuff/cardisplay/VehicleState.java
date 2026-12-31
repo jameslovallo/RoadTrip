@@ -27,6 +27,7 @@ public final class VehicleState {
     private static final String KEY_DELAY_PREFIX = "delay_ms_";
     private static final String KEY_NAME_PREFIX = "name_";
     private static final String KEY_LABEL_PREFIX = "label_";
+    private static final String KEY_DEFAULT_APP_PREFIX = "default_app_";
     private static final String KEY_ALIAS_BT_PREFIX = "alias_bt_";
     private static final String KEY_ALIAS_MODEL_PREFIX = "alias_model_";
     private static final String KEY_MANUAL_VEHICLES = "manual_vehicles";
@@ -41,14 +42,16 @@ public final class VehicleState {
         public final String vehicleKey;
         public final String label;
         public final long delayMs;
+        public final String defaultApp;
         public final boolean pending;
         public final boolean connected;
 
-        ActiveVehicle(String vehicleKey, String label, long delayMs, boolean pending,
-                boolean connected) {
+        ActiveVehicle(String vehicleKey, String label, long delayMs, String defaultApp,
+                boolean pending, boolean connected) {
             this.vehicleKey = vehicleKey;
             this.label = label;
             this.delayMs = delayMs;
+            this.defaultApp = defaultApp;
             this.pending = pending;
             this.connected = connected;
         }
@@ -152,7 +155,8 @@ public final class VehicleState {
             boolean pending = entry.vehicleKey.startsWith("pending:");
             activeKeys.add(entry.vehicleKey);
             result.add(new ActiveVehicle(entry.vehicleKey, label,
-                    getDelay(context, entry.vehicleKey), pending, true));
+                    getDelay(context, entry.vehicleKey),
+                    getDefaultApp(context, entry.vehicleKey), pending, true));
         }
         Context ctx = resolveContext(context);
         if (ctx == null) {
@@ -172,8 +176,10 @@ public final class VehicleState {
             if (label.isEmpty()) {
                 label = "Android Auto";
             }
+            String defaultApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + key, "");
             saved.add(new ActiveVehicle(key, label,
-                    clampDelay(prefs.getLong(KEY_DELAY_PREFIX + key, 0L)), false, false));
+                    clampDelay(prefs.getLong(KEY_DELAY_PREFIX + key, 0L)),
+                    defaultApp == null ? "" : defaultApp, false, false));
         }
         saved.sort((first, second) -> first.label.compareToIgnoreCase(second.label));
         result.addAll(saved);
@@ -351,8 +357,17 @@ public final class VehicleState {
             }
             moved = true;
         }
+        String defaultApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + fromKey, "");
+        if (defaultApp != null && !defaultApp.isEmpty()) {
+            String existingApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + toKey, "");
+            if (existingApp == null || existingApp.isEmpty()) {
+                editor.putString(KEY_DEFAULT_APP_PREFIX + toKey, defaultApp);
+                moved = true;
+            }
+        }
         editor.remove(KEY_NAME_PREFIX + fromKey);
         editor.remove(KEY_DELAY_PREFIX + fromKey);
+        editor.remove(KEY_DEFAULT_APP_PREFIX + fromKey);
         editor.remove(KEY_LABEL_PREFIX + fromKey);
         if (moved) {
             Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
@@ -380,6 +395,7 @@ public final class VehicleState {
         SharedPreferences.Editor editor = prefs.edit();
         editor.remove(KEY_NAME_PREFIX + vehicleKey);
         editor.remove(KEY_DELAY_PREFIX + vehicleKey);
+        editor.remove(KEY_DEFAULT_APP_PREFIX + vehicleKey);
         editor.remove(KEY_LABEL_PREFIX + vehicleKey);
         Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
         if (known.remove(vehicleKey)) {
@@ -430,7 +446,9 @@ public final class VehicleState {
             Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
             boolean manual = readStringSet(prefs, KEY_MANUAL_VEHICLES).contains(vehicleKey);
             long delay = prefs.getLong(KEY_DELAY_PREFIX + vehicleKey, 0L);
-            if (!safe.isEmpty() || manual || delay > 0L) {
+            String defaultApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + vehicleKey, "");
+            boolean hasDefaultApp = defaultApp != null && !defaultApp.isEmpty();
+            if (!safe.isEmpty() || manual || delay > 0L || hasDefaultApp) {
                 if (known.add(vehicleKey)) {
                     editor.putStringSet(KEY_KNOWN_VEHICLES, known);
                 }
@@ -443,6 +461,7 @@ public final class VehicleState {
             } else if (known.remove(vehicleKey)) {
                 editor.putStringSet(KEY_KNOWN_VEHICLES, known);
                 editor.remove(KEY_DELAY_PREFIX + vehicleKey);
+                editor.remove(KEY_DEFAULT_APP_PREFIX + vehicleKey);
                 editor.remove(KEY_LABEL_PREFIX + vehicleKey);
             }
         }
@@ -524,6 +543,57 @@ public final class VehicleState {
         }
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         return clampDelay(prefs.getLong(KEY_DELAY_PREFIX + vehicleKey, 0L));
+    }
+
+    public static String getDefaultApp(Context context, String vehicleKey) {
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return "";
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String value = prefs.getString(KEY_DEFAULT_APP_PREFIX + vehicleKey, "");
+        return value == null ? "" : value;
+    }
+
+    /** Saves the app that opens when the vehicle connects. An empty value uses Home. */
+    public static void setDefaultApp(Context context, String vehicleKey, String packageName) {
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        String safe = packageName == null ? "" : packageName.trim();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (safe.isEmpty()) {
+            editor.remove(KEY_DEFAULT_APP_PREFIX + vehicleKey);
+        } else {
+            editor.putString(KEY_DEFAULT_APP_PREFIX + vehicleKey, safe);
+        }
+        if (!isProvisional(vehicleKey)) {
+            Set<String> known = readStringSet(prefs, KEY_KNOWN_VEHICLES);
+            boolean manual = readStringSet(prefs, KEY_MANUAL_VEHICLES).contains(vehicleKey);
+            String name = prefs.getString(KEY_NAME_PREFIX + vehicleKey, "");
+            long delay = prefs.getLong(KEY_DELAY_PREFIX + vehicleKey, 0L);
+            boolean configured = !safe.isEmpty() || manual || delay > 0L
+                    || (name != null && !name.trim().isEmpty());
+            if (configured) {
+                if (known.add(vehicleKey)) {
+                    editor.putStringSet(KEY_KNOWN_VEHICLES, known);
+                }
+                if (!prefs.contains(KEY_LABEL_PREFIX + vehicleKey)) {
+                    String activeLabel = findActiveLabel(vehicleKey);
+                    if (!activeLabel.isEmpty()) {
+                        editor.putString(KEY_LABEL_PREFIX + vehicleKey, activeLabel);
+                    }
+                }
+            } else if (known.remove(vehicleKey)) {
+                editor.putStringSet(KEY_KNOWN_VEHICLES, known);
+                editor.remove(KEY_DELAY_PREFIX + vehicleKey);
+                editor.remove(KEY_LABEL_PREFIX + vehicleKey);
+            }
+        }
+        editor.apply();
+        notifyListeners();
     }
 
     public static void setDelay(Context context, String vehicleKey, long delayMs) {
@@ -669,6 +739,14 @@ public final class VehicleState {
                 editor.putString(KEY_LABEL_PREFIX + toKey, fromLabel);
             }
             editor.remove(KEY_LABEL_PREFIX + fromKey);
+        }
+        String fromApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + fromKey, "");
+        if (fromApp != null && !fromApp.isEmpty()) {
+            String toApp = prefs.getString(KEY_DEFAULT_APP_PREFIX + toKey, "");
+            if (toApp == null || toApp.isEmpty()) {
+                editor.putString(KEY_DEFAULT_APP_PREFIX + toKey, fromApp);
+            }
+            editor.remove(KEY_DEFAULT_APP_PREFIX + fromKey);
         }
         if (known.remove(fromKey)) {
             known.add(toKey);

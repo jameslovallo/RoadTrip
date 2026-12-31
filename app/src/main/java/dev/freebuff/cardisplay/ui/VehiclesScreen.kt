@@ -1,6 +1,8 @@
 package dev.freebuff.cardisplay.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,9 +11,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -49,8 +55,10 @@ import kotlin.math.roundToInt
 @Composable
 internal fun VehiclesScreen(
     vehicles: List<VehicleState.ActiveVehicle>,
+    apps: List<AppEntry>,
     onBack: () -> Unit,
     onSetDelay: (String, Long) -> Unit,
+    onSetDefaultApp: (String, String) -> Unit,
     onSetName: (String, String) -> Unit,
     onUseSavedVehicle: (String, String) -> Unit,
     onDeleteVehicle: (String) -> Unit,
@@ -112,7 +120,9 @@ internal fun VehiclesScreen(
                     vehicles.forEach { vehicle ->
                         VehicleCard(
                             vehicle = vehicle,
+                            apps = apps,
                             onSetDelay = onSetDelay,
+                            onSetDefaultApp = onSetDefaultApp,
                             onSetName = onSetName,
                             onUseSavedVehicle = onUseSavedVehicle,
                             onDeleteVehicle = onDeleteVehicle,
@@ -127,7 +137,9 @@ internal fun VehiclesScreen(
 @Composable
 private fun VehicleCard(
     vehicle: VehicleState.ActiveVehicle,
+    apps: List<AppEntry>,
     onSetDelay: (String, Long) -> Unit,
+    onSetDefaultApp: (String, String) -> Unit,
     onSetName: (String, String) -> Unit,
     onUseSavedVehicle: (String, String) -> Unit,
     onDeleteVehicle: (String) -> Unit,
@@ -135,6 +147,12 @@ private fun VehicleCard(
     val stepMs = VehicleState.DELAY_STEP_MS
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var pickingApp by remember { mutableStateOf(false) }
+    val defaultAppLabel = if (vehicle.defaultApp.isEmpty()) {
+        "Home"
+    } else {
+        apps.firstOrNull { it.packageName == vehicle.defaultApp }?.label ?: vehicle.defaultApp
+    }
     var sliderValue by remember(vehicle.vehicleKey) {
         mutableStateOf(vehicle.delayMs.toFloat())
     }
@@ -166,6 +184,27 @@ private fun VehicleCard(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (!vehicle.pending) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable { pickingApp = true }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Default app",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = defaultAppLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -227,6 +266,94 @@ private fun VehicleCard(
                 TextButton(onClick = { deleting = false }) {
                     Text("Cancel")
                 }
+            },
+        )
+    }
+    if (pickingApp) {
+        DefaultAppDialog(
+            current = vehicle.defaultApp,
+            apps = apps,
+            onDismiss = { pickingApp = false },
+            onSelect = { packageName ->
+                onSetDefaultApp(vehicle.vehicleKey, packageName)
+                pickingApp = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun DefaultAppDialog(
+    current: String,
+    apps: List<AppEntry>,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Default app") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                AppChoice(
+                    label = "Home",
+                    icon = null,
+                    selected = current.isEmpty(),
+                    onClick = { onSelect("") },
+                )
+                apps.forEach { app ->
+                    AppChoice(
+                        label = app.label,
+                        icon = app.icon,
+                        selected = current == app.packageName,
+                        onClick = { onSelect(app.packageName) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun AppChoice(
+    label: String,
+    icon: ImageBitmap?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (icon != null) {
+            Image(
+                bitmap = icon,
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
             },
         )
     }

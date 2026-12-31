@@ -129,6 +129,9 @@ release. Uninstall the old app first, or add the release keystore.
    Each card has a **Video delay** slider. The delay holds the mirrored video from 0 to
    1000 ms to match late audio, for example over Bluetooth. The app saves the delay and
    the name for each configured vehicle, and keeps showing it after the connection ends.
+   Tap **Default app** on a saved vehicle card and pick an app. When that vehicle
+   connects and the virtual display is created, the app opens on the virtual display.
+   Pick **Home** to show the home screen. If the app cannot open, the home screen opens.
    Tap the trash icon on a vehicle card, then **Delete**, to remove the vehicle and its
    saved settings. If the vehicle is connected now, it stays as an unnamed connection
    until it disconnects. Use the top bar arrow or the system back gesture to close the
@@ -192,8 +195,8 @@ Key source files:
 - `app/src/main/java/dev/freebuff/cardisplay/DisplayCompositor.java` — SurfaceTexture to
   AA surface renderer with an explicit viewport and a delayed video frame ring.
 - `app/src/main/java/dev/freebuff/cardisplay/VehicleState.java` — connected Android Auto
-  sessions, stable vehicle key aliases, saved per-vehicle video delay, names, configured
-  vehicles, and vehicle deletion.
+  sessions, stable vehicle key aliases, saved per-vehicle video delay, default app,
+  names, configured vehicles, and vehicle deletion.
 - `app/src/main/java/dev/freebuff/cardisplay/auto/MirrorScreen.java` — Android Auto surface,
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.

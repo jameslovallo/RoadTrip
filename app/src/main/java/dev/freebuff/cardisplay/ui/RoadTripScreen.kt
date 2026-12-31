@@ -62,6 +62,7 @@ internal fun RoadTripScreen(
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onSetVehicleDelay: (String, Long) -> Unit,
+    onSetDefaultApp: (String, String) -> Unit,
     onSetVehicleName: (String, String) -> Unit,
     onUseSavedVehicle: (String, String) -> Unit,
     onDeleteVehicle: (String) -> Unit,
@@ -132,8 +133,10 @@ internal fun RoadTripScreen(
         ) {
             VehiclesScreen(
                 vehicles = vehicles,
+                apps = apps,
                 onBack = { showVehicles = false },
                 onSetDelay = onSetVehicleDelay,
+                onSetDefaultApp = onSetDefaultApp,
                 onSetName = onSetVehicleName,
                 onUseSavedVehicle = onUseSavedVehicle,
                 onDeleteVehicle = onDeleteVehicle,

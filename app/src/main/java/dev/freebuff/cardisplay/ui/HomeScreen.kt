@@ -373,6 +373,9 @@ fun RoadTripApp() {
         onSetVehicleDelay = { key, delayMs ->
             VehicleState.setDelay(context, key, delayMs)
         },
+        onSetDefaultApp = { key, packageName ->
+            VehicleState.setDefaultApp(context, key, packageName)
+        },
         onSetVehicleName = { key, name ->
             if (key.startsWith("pending:")) {
                 VehicleState.saveManualVehicle(context, key, name)

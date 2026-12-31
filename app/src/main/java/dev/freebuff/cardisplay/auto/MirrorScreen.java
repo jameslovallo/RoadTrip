@@ -84,6 +84,8 @@ public final class MirrorScreen extends Screen
     private String bluetoothAddress = "";
     private String bluetoothLabel = "";
     private long vehicleDelayMs;
+    private boolean displayAutoLaunched;
+    private String launchedDefaultPackage = "";
     private boolean vehicleIdentityChecking;
     private boolean vehicleIdentityResolved;
     private boolean vehicleLookupScheduled;
@@ -106,6 +108,12 @@ public final class MirrorScreen extends Screen
         @Override
         public void run() {
             applySurfaceLayout();
+        }
+    };
+    private final Runnable autoLaunchRunnable = new Runnable() {
+        @Override
+        public void run() {
+            launchForDisplay();
         }
     };
 
@@ -385,7 +393,7 @@ public final class MirrorScreen extends Screen
             Log.i(TAG, "Resized display " + displayId + " to "
                     + targetWidth + "x" + targetHeight + "@" + targetDpi);
             if (displayId != previousId) {
-                launchHomeOnHelper();
+                scheduleAutoLaunch(0L);
             }
             return;
         }
@@ -412,7 +420,7 @@ public final class MirrorScreen extends Screen
             pendingAttach = false;
             Log.i(TAG, "Recreated display " + displayId + " at "
                     + targetWidth + "x" + targetHeight + "@" + targetDpi);
-            launchHomeOnHelper();
+            scheduleAutoLaunch(0L);
             return;
         }
         compositor.setInputSize(displayWidth, displayHeight);
@@ -519,12 +527,15 @@ public final class MirrorScreen extends Screen
         Log.i(TAG, (wasNew ? "Created" : "Updated") + " display " + id + " "
                 + displayWidth + "x" + displayHeight + "@" + displayDpi);
         if (wasNew && launchHome) {
-            main.postDelayed(this::launchHomeOnHelper, HOME_LAUNCH_DELAY_MS);
+            scheduleAutoLaunch(HOME_LAUNCH_DELAY_MS);
         }
     }
 
     private void teardownDisplay(boolean releaseDisplay, boolean releaseOutputSurface) {
         main.removeCallbacks(resizeRunnable);
+        main.removeCallbacks(autoLaunchRunnable);
+        displayAutoLaunched = false;
+        launchedDefaultPackage = "";
         DisplayCompositor oldCompositor = compositor;
         compositor = null;
         if (oldCompositor != null) {
@@ -604,6 +615,7 @@ public final class MirrorScreen extends Screen
         if (keyChanged) {
             VehicleState.migratePendingVehicle(getCarContext(), previousKey, vehicleKey);
             applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
+            maybeLaunchDefaultAfterResolve();
         }
     }
 
@@ -774,15 +786,59 @@ public final class MirrorScreen extends Screen
         }, 3000L);
     }
 
-    private void launchHomeOnHelper() {
+    private void scheduleAutoLaunch(long delayMs) {
         if (destroyed || displayId < 0) {
+            return;
+        }
+        main.removeCallbacks(autoLaunchRunnable);
+        displayAutoLaunched = false;
+        launchedDefaultPackage = "";
+        main.postDelayed(autoLaunchRunnable, Math.max(0L, delayMs));
+    }
+
+    /** Opens the configured default app for the vehicle, or Home when none is set. */
+    private void launchForDisplay() {
+        if (destroyed || displayId < 0) {
+            return;
+        }
+        final String packageName = VehicleState.getDefaultApp(getCarContext(), vehicleKey);
+        displayAutoLaunched = true;
+        launchedDefaultPackage = packageName;
+        if (!packageName.isEmpty()) {
+            runHelper("launchDefault", service -> {
+                String result = service.launchApp(packageName);
+                Log.i(TAG, "launchDefault " + packageName + ": " + result);
+                if (result != null && !result.startsWith("ERROR")) {
+                    return true;
+                }
+                String fallback = service.launchHome();
+                Log.i(TAG, "launchHome: " + fallback);
+                return fallback != null && !fallback.startsWith("ERROR");
+            });
             return;
         }
         runHelper("launchHome", service -> {
             String result = service.launchHome();
             Log.i(TAG, "launchHome: " + result);
-            return !result.startsWith("ERROR");
+            return result != null && !result.startsWith("ERROR");
         });
+    }
+
+    /**
+     * The display can be ready before the vehicle identity is known. When the key later
+     * resolves to a vehicle with a default app, open that app in place of Home.
+     */
+    private void maybeLaunchDefaultAfterResolve() {
+        if (destroyed || displayId < 0 || !displayAutoLaunched
+                || vehicleKey.startsWith("pending:")) {
+            return;
+        }
+        String packageName = VehicleState.getDefaultApp(getCarContext(), vehicleKey);
+        if (packageName.isEmpty() || packageName.equals(launchedDefaultPackage)) {
+            return;
+        }
+        main.removeCallbacks(autoLaunchRunnable);
+        launchForDisplay();
     }
 
     // ---------------------------------------------------------------------------------------
