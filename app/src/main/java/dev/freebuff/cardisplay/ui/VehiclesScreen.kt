@@ -98,7 +98,7 @@ internal fun VehiclesScreen(
             ) {
                 if (vehicles.isEmpty()) {
                     Text(
-                        text = "No Android Auto connection",
+                        text = "No vehicles",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 24.dp),
@@ -144,6 +144,13 @@ private fun VehicleCard(
             }
         },
     ) {
+        if (!vehicle.connected) {
+            Text(
+                text = "Not connected",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

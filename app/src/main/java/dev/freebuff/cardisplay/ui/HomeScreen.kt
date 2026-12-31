@@ -1,6 +1,7 @@
 package dev.freebuff.cardisplay.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.compose.material3.SnackbarHostState
@@ -30,6 +31,8 @@ import kotlinx.coroutines.withContext
 
 private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 private const val TAG = "HomeScreen"
+private const val ONBOARDING_PREFS = "roadtrip_onboarding"
+private const val ONBOARDING_DONE = "done"
 
 private sealed interface TrackpadEvent {
     data class Move(val dx: Float, val dy: Float) : TrackpadEvent
@@ -61,6 +64,11 @@ fun RoadTripApp() {
     var latestVersion by remember { mutableStateOf<String?>(null) }
     var resumeTick by remember { mutableStateOf(0) }
     var vehicles by remember { mutableStateOf(VehicleState.snapshot(context)) }
+    var onboardingDone by remember {
+        mutableStateOf(
+            readOnboardingDone(context) || (installedAsPlayStore && status.helperBound),
+        )
+    }
     val inputEvents = remember { Channel<TrackpadEvent>(Channel.UNLIMITED) }
 
     fun refresh() {
@@ -328,6 +336,13 @@ fun RoadTripApp() {
         }
     }
 
+    LaunchedEffect(installedAsPlayStore, status.helperBound) {
+        if (!onboardingDone && installedAsPlayStore && status.helperBound) {
+            onboardingDone = true
+            writeOnboardingDone(context)
+        }
+    }
+
     val knownLatest = latestVersion
     val updateAvailable = installedAsPlayStore && knownLatest != null &&
         GitHubUpdater.isNewer(knownLatest, BuildConfig.VERSION_NAME)
@@ -344,7 +359,10 @@ fun RoadTripApp() {
         vehicles = vehicles,
         activeAppPackage = activeAppPackage,
         snackbarHostState = snackbarHostState,
+        installedAsPlayStore = installedAsPlayStore,
+        showOnboarding = !onboardingDone,
         onGrantOrConnect = { onGrantOrConnect() },
+        onReinstall = { installTrusted() },
         updateBusy = updateBusy,
         updateLabel = updateLabel,
         onUpdate = {
@@ -376,4 +394,16 @@ fun RoadTripApp() {
         onTrackpadUp = { inputEvents.trySend(TrackpadEvent.Up) },
         onTrackpadScroll = { dx, dy -> inputEvents.trySend(TrackpadEvent.Scroll(dx, dy)) },
     )
+}
+
+private fun readOnboardingDone(context: Context): Boolean {
+    return context.getSharedPreferences(ONBOARDING_PREFS, Context.MODE_PRIVATE)
+        .getBoolean(ONBOARDING_DONE, false)
+}
+
+private fun writeOnboardingDone(context: Context) {
+    context.getSharedPreferences(ONBOARDING_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(ONBOARDING_DONE, true)
+        .apply()
 }

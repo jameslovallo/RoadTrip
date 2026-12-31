@@ -82,13 +82,14 @@ release. Uninstall the old app first, or add the release keystore.
 ## Use
 
 1. Start Shizuku, then open **RoadTrip** on the phone.
-2. On the **Permissions** card, tap the Shizuku button and approve the dialog. The helper
-   binds automatically. The card hides when it is connected. The **Updates** card shows one
-   button based on the current state: **Finish Installation** when the app is not installed
-   with Play Store metadata, **Update RoadTrip** when a newer GitHub release exists, and no
-   card when the installation and version are current. The button opens the trusted
-   installer; confirm the dialog. An update downloads the latest release and checks its
-   signature first.
+2. Onboarding: a guided setup screen starts with **Reinstall RoadTrip**. The screen first
+   asks you to start Shizuku, then to allow Shizuku access. Tap **Reinstall**, then confirm
+   the system installer dialog. The app restarts with Play Store installer metadata. The
+   second step connects the Shizuku helper automatically and the onboarding screen hides
+   when it is connected. If Shizuku stops later, the **Permissions** card shows the needed
+   button again. The **Updates** card shows **Update RoadTrip** when a newer GitHub release
+   exists and no card when the version is current. An update downloads the latest release
+   and checks its signature first.
 3. Open the **RoadTrip** navigation entry in Android Auto. The helper creates a virtual
    display and launches HOME on it. If HOME cannot start, it launches Settings as a
    fallback.
@@ -123,13 +124,15 @@ release. Uninstall the old app first, or add the release keystore.
 8. Keyboard: when a text field on the virtual display gets focus, the keyboard opens on
    the phone's main screen, not on the virtual display. Keep the phone unlocked so the
    keyboard can show.
-9. Vehicles: tap **Vehicles** in the top bar on the right. The Vehicles screen lists the
-   connected Android Auto sessions and has a **Video delay** slider for each one. The
-   delay holds the mirrored video from 0 to 1000 ms to match late audio, for example over
-   Bluetooth. The app saves the delay for each vehicle. Use the top bar arrow or the
-   system back gesture to close the screen. The screen slides in and out from the right
-   side. All screens use a fixed top bar, draw behind the transparent status bar, and
-   keep scrollable content out of the bottom system gesture area.
+9. Vehicles: tap the car icon in the top bar on the right. The Vehicles screen lists the
+   connected Android Auto sessions and the configured vehicles that are not connected now.
+   Each card has a **Video delay** slider. The delay holds the mirrored video from 0 to
+   1000 ms to match late audio, for example over Bluetooth. The app saves the delay and
+   the name for each configured vehicle, and keeps showing it after the connection ends.
+   Use the top bar arrow or the system back gesture to close the screen. The screen slides
+   in and out from the right side. All screens use a fixed top bar, draw behind the
+   transparent status bar, and keep scrollable content out of the bottom system gesture
+   area.
 10. Vehicle names and fallback: the app tries to identify the connected car in this order:
     the Bluetooth address of the connected car device, then the car model from the
     Android Auto host (manufacturer, model, year), then the Android Auto session ID. If
@@ -183,7 +186,7 @@ Key source files:
 - `app/src/main/java/dev/freebuff/cardisplay/DisplayCompositor.java` — SurfaceTexture to
   AA surface renderer with an explicit viewport and a delayed video frame ring.
 - `app/src/main/java/dev/freebuff/cardisplay/VehicleState.java` — connected Android Auto
-  sessions and saved per-vehicle video delay.
+  sessions and saved per-vehicle video delay, names, and configured vehicles.
 - `app/src/main/java/dev/freebuff/cardisplay/auto/MirrorScreen.java` — Android Auto surface,
   resize debounce, touch mapping.
 - `app/src/main/java/dev/freebuff/cardisplay/MainActivity.kt` — Compose entry point.
@@ -193,7 +196,9 @@ Key source files:
   status card.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/Sections.kt` — Compose control sections.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/VehiclesScreen.kt` — Vehicles screen with
-  one video delay slider per connected vehicle.
+  one video delay slider per connected or configured vehicle.
+- `app/src/main/java/dev/freebuff/cardisplay/ui/OnboardingScreen.kt` — guided setup
+  steps for the reinstall and the Shizuku connection.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/RoadTripStatus.kt` — status snapshot for the UI.
 - `app/src/main/java/dev/freebuff/cardisplay/ui/Theme.kt` — Material 3 Expressive theme.
 
