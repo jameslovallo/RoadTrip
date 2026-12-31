@@ -126,12 +126,17 @@ release. Uninstall the old app first, or add the release keystore.
 9. Vehicles: tap **Vehicles** in the top bar on the right. The Vehicles screen lists the
    connected Android Auto sessions and has a **Video delay** slider for each one. The
    delay holds the mirrored video from 0 to 1000 ms to match late audio, for example over
-   Bluetooth. The app saves the delay for each vehicle. The app names a vehicle from the
-   Bluetooth device of the connected car, and uses "Android Auto" when no Bluetooth car
-   device is connected. Use the top bar arrow or the system back gesture to close the
-   screen. The screen slides in and out from the right side. All screens use a fixed top
-   bar, draw behind the transparent status bar, and keep scrollable content out of the
-   bottom system gesture area.
+   Bluetooth. The app saves the delay for each vehicle. Use the top bar arrow or the
+   system back gesture to close the screen. The screen slides in and out from the right
+   side. All screens use a fixed top bar, draw behind the transparent status bar, and
+   keep scrollable content out of the bottom system gesture area.
+10. Vehicle names and fallback: the app tries to identify the connected car in this order:
+    the Bluetooth address of the connected car device, then the car model from the
+    Android Auto host (manufacturer, model, year), then the Android Auto session ID. If
+    none is available, the vehicle shows as "Android Auto" with a **Name** button. Tap
+    **Name**, enter a name, and tap **Save**. This makes a saved vehicle. When another
+    unnamed connection starts, tap **Name** and pick a saved vehicle from the list to
+    apply its name and delay. Tap **Rename** on any vehicle card to change its name.
 
 ## Audio
 

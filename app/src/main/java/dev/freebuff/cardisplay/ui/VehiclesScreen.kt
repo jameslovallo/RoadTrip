@@ -18,12 +18,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.freebuff.cardisplay.VehicleState
@@ -45,6 +49,8 @@ internal fun VehiclesScreen(
     vehicles: List<VehicleState.ActiveVehicle>,
     onBack: () -> Unit,
     onSetDelay: (String, Long) -> Unit,
+    onSetName: (String, String) -> Unit,
+    onUseSavedVehicle: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -101,7 +107,12 @@ internal fun VehiclesScreen(
                     )
                 } else {
                     vehicles.forEach { vehicle ->
-                        VehicleCard(vehicle = vehicle, onSetDelay = onSetDelay)
+                        VehicleCard(
+                            vehicle = vehicle,
+                            onSetDelay = onSetDelay,
+                            onSetName = onSetName,
+                            onUseSavedVehicle = onUseSavedVehicle,
+                        )
                     }
                 }
             }
@@ -113,8 +124,11 @@ internal fun VehiclesScreen(
 private fun VehicleCard(
     vehicle: VehicleState.ActiveVehicle,
     onSetDelay: (String, Long) -> Unit,
+    onSetName: (String, String) -> Unit,
+    onUseSavedVehicle: (String, String) -> Unit,
 ) {
     val stepMs = VehicleState.DELAY_STEP_MS
+    var naming by remember { mutableStateOf(false) }
     var sliderValue by remember(vehicle.vehicleKey) {
         mutableStateOf(vehicle.delayMs.toFloat())
     }
@@ -122,7 +136,14 @@ private fun VehicleCard(
         sliderValue = vehicle.delayMs.toFloat()
     }
     val currentMs = sliderValue.toLong()
-    SectionCard(title = vehicle.label) {
+    SectionCard(
+        title = vehicle.label,
+        titleAction = {
+            TextButton(onClick = { naming = true }) {
+                Text(if (vehicle.pending) "Name" else "Rename")
+            }
+        },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -150,4 +171,76 @@ private fun VehicleCard(
             steps = (VehicleState.MAX_VIDEO_DELAY_MS / stepMs).toInt() - 1,
         )
     }
+    if (naming) {
+        VehicleNameDialog(
+            vehicle = vehicle,
+            onDismiss = { naming = false },
+            onSetName = { name ->
+                onSetName(vehicle.vehicleKey, name)
+                naming = false
+            },
+            onUseSaved = { savedKey ->
+                onUseSavedVehicle(vehicle.vehicleKey, savedKey)
+                naming = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun VehicleNameDialog(
+    vehicle: VehicleState.ActiveVehicle,
+    onDismiss: () -> Unit,
+    onSetName: (String) -> Unit,
+    onUseSaved: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val saved = remember(vehicle.vehicleKey) {
+        if (vehicle.pending) {
+            VehicleState.listManualVehicles(context)
+        } else {
+            emptyList<VehicleState.SavedVehicle>()
+        }
+    }
+    var name by remember(vehicle.vehicleKey) {
+        mutableStateOf(if (vehicle.pending) "" else vehicle.label)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (vehicle.pending) "Name vehicle" else "Rename vehicle") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Name") },
+                )
+                if (vehicle.pending && saved.isNotEmpty()) {
+                    Text(
+                        text = "Saved vehicles",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    saved.forEach { item ->
+                        TextButton(onClick = { onUseSaved(item.vehicleKey) }) {
+                            Text(item.name)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSetName(name.trim()) },
+                enabled = name.trim().isNotEmpty(),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

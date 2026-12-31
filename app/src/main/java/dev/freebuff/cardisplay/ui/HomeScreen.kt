@@ -355,6 +355,16 @@ fun RoadTripApp() {
         onSetVehicleDelay = { key, delayMs ->
             VehicleState.setDelay(context, key, delayMs)
         },
+        onSetVehicleName = { key, name ->
+            if (key.startsWith("pending:")) {
+                VehicleState.saveManualVehicle(context, key, name)
+            } else {
+                VehicleState.setCustomName(context, key, name)
+            }
+        },
+        onUseSavedVehicle = { key, savedKey ->
+            VehicleState.useSavedVehicle(context, key, savedKey)
+        },
         onExitTrackpad = {
             inputEvents.trySend(TrackpadEvent.Up)
             activeAppPackage = null

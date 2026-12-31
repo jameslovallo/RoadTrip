@@ -1,5 +1,6 @@
 package dev.freebuff.cardisplay;
 
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -25,6 +26,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -772,28 +774,67 @@ public class VirtualDisplayService extends IVirtualDisplayService.Stub {
                     continue;
                 }
                 for (BluetoothDevice device : devices) {
-                    if (device == null) {
-                        continue;
+                    String info = bluetoothDeviceInfo(device);
+                    if (!info.isEmpty()) {
+                        return info;
                     }
-                    String address = device.getAddress();
-                    if (address == null || address.isEmpty()) {
-                        continue;
-                    }
-                    String name = "";
-                    try {
-                        String raw = device.getName();
-                        if (raw != null) {
-                            name = raw.replace('\n', ' ').replace('\r', ' ').trim();
+                }
+            }
+            // Some builds return an empty profile list. Check bonded devices directly.
+            BluetoothAdapter adapter = manager.getAdapter();
+            if (adapter != null) {
+                Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+                if (bonded != null) {
+                    for (BluetoothDevice device : bonded) {
+                        if (bluetoothDeviceConnected(device)) {
+                            String info = bluetoothDeviceInfo(device);
+                            if (!info.isEmpty()) {
+                                return info;
+                            }
                         }
-                    } catch (Throwable ignored) {
                     }
-                    return address + "\n" + name;
                 }
             }
         } catch (Throwable t) {
             Log.w(TAG, "Bluetooth vehicle lookup failed", t);
         }
         return "";
+    }
+
+    private static boolean bluetoothDeviceConnected(BluetoothDevice device) {
+        if (device == null) {
+            return false;
+        }
+        try {
+            Method method = BluetoothDevice.class.getMethod("isConnected");
+            Object result = method.invoke(device);
+            return result instanceof Boolean && (Boolean) result;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String bluetoothDeviceInfo(BluetoothDevice device) {
+        if (device == null) {
+            return "";
+        }
+        try {
+            String address = device.getAddress();
+            if (address == null || address.isEmpty()) {
+                return "";
+            }
+            String name = "";
+            try {
+                String raw = device.getName();
+                if (raw != null) {
+                    name = raw.replace('\n', ' ').replace('\r', ' ').trim();
+                }
+            } catch (Throwable ignored) {
+            }
+            return address + "\n" + name;
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     @Override

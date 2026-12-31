@@ -17,11 +17,16 @@ import androidx.car.app.SurfaceCallback;
 import androidx.car.app.SurfaceContainer;
 import androidx.car.app.model.Action;
 import androidx.car.app.model.ActionStrip;
+import androidx.car.app.hardware.CarHardwareManager;
+import androidx.car.app.hardware.common.CarValue;
+import androidx.car.app.hardware.info.Model;
 import androidx.car.app.model.Template;
 import androidx.car.app.navigation.model.NavigationTemplate;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 
+import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -75,11 +80,14 @@ public final class MirrorScreen extends Screen
     private PowerManager.WakeLock wakeLock;
     private String vehicleKey;
     private String vehicleLabel;
+    private String modelLabel = "";
+    private String bluetoothLabel = "";
     private long vehicleDelayMs;
     private boolean vehicleIdentityChecking;
     private boolean vehicleIdentityResolved;
     private boolean vehicleLookupScheduled;
     private int vehicleLookupAttempts;
+    private boolean carModelRequested;
     private boolean cursorVisible;
     private float cursorXFraction = 0.5f;
     private float cursorYFraction = 0.5f;
@@ -103,13 +111,21 @@ public final class MirrorScreen extends Screen
     public MirrorScreen(@NonNull CarContext carContext, @NonNull String sessionId) {
         super(carContext);
         this.sessionId = sessionId != null && !sessionId.isEmpty() ? sessionId : "main";
-        vehicleKey = "session:" + this.sessionId;
+        if ("main".equals(this.sessionId)) {
+            vehicleKey = "pending:" + UUID.randomUUID();
+        } else {
+            vehicleKey = "session:" + this.sessionId;
+        }
         vehicleLabel = "Android Auto";
         vehicleDelayMs = VehicleState.getDelay(carContext, vehicleKey);
         VehicleState.register(carContext, this, vehicleKey, vehicleLabel);
         vehicleListener = () -> main.post(() -> {
             if (destroyed) {
                 return;
+            }
+            String activeKey = VehicleState.getActiveKey(this);
+            if (activeKey != null && !activeKey.equals(vehicleKey)) {
+                vehicleKey = activeKey;
             }
             applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
         });
@@ -130,6 +146,7 @@ public final class MirrorScreen extends Screen
         TrackpadCursorState.setListener(cursorListener);
         ShizukuManager.get().addListener(this);
         startVehicleIdentityLookup();
+        startCarModelLookup();
         getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
             if (event == Lifecycle.Event.ON_DESTROY) {
                 cleanup();
@@ -555,6 +572,106 @@ public final class MirrorScreen extends Screen
         io.shutdownNow();
     }
 
+    private String chooseAutoLabel() {
+        if (modelLabel != null && !modelLabel.isEmpty()) {
+            return modelLabel;
+        }
+        if (bluetoothLabel != null && !bluetoothLabel.isEmpty()) {
+            return bluetoothLabel;
+        }
+        return "Android Auto";
+    }
+
+    private void updateVehicleIdentity(String nextKey, String nextAutoLabel) {
+        if (vehicleKey.startsWith("manual:")) {
+            return;
+        }
+        boolean keyChanged = !nextKey.equals(vehicleKey);
+        vehicleKey = nextKey;
+        vehicleLabel = nextAutoLabel;
+        VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
+        if (keyChanged) {
+            applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
+        }
+    }
+
+    private void startCarModelLookup() {
+        if (carModelRequested || destroyed) {
+            return;
+        }
+        carModelRequested = true;
+        try {
+            CarHardwareManager hardware = getCarContext().getCarService(CarHardwareManager.class);
+            if (hardware == null) {
+                return;
+            }
+            hardware.getCarInfo().fetchModel(getCarContext().getMainExecutor(), model -> {
+                if (model == null || destroyed) {
+                    return;
+                }
+                String manufacturer = carString(model.getManufacturer());
+                String name = carString(model.getName());
+                Integer year = carInt(model.getYear());
+                if (name.isEmpty() && manufacturer.isEmpty()) {
+                    return;
+                }
+                String label = buildModelLabel(manufacturer, name, year);
+                String key = "model:" + (manufacturer + "|" + name + "|"
+                        + (year != null ? year : 0)).toLowerCase(Locale.US);
+                main.post(() -> {
+                    if (destroyed) {
+                        return;
+                    }
+                    modelLabel = label;
+                    String autoLabel = chooseAutoLabel();
+                    if (vehicleKey.startsWith("bt:") || vehicleKey.startsWith("manual:")) {
+                        if (!vehicleKey.startsWith("manual:") && !autoLabel.equals(vehicleLabel)) {
+                            vehicleLabel = autoLabel;
+                            VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
+                        }
+                        return;
+                    }
+                    updateVehicleIdentity(key, autoLabel);
+                });
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Car model lookup unavailable", t);
+        }
+    }
+
+    private static String carString(CarValue<String> value) {
+        if (value == null || value.getStatus() != CarValue.STATUS_SUCCESS) {
+            return "";
+        }
+        String text = value.getValue();
+        return text == null ? "" : text.trim();
+    }
+
+    private static Integer carInt(CarValue<Integer> value) {
+        if (value == null || value.getStatus() != CarValue.STATUS_SUCCESS) {
+            return null;
+        }
+        Integer number = value.getValue();
+        return number != null && number > 0 ? number : null;
+    }
+
+    private static String buildModelLabel(String manufacturer, String name, Integer year) {
+        StringBuilder builder = new StringBuilder();
+        if (year != null) {
+            builder.append(year).append(' ');
+        }
+        boolean hasManufacturer = !manufacturer.isEmpty();
+        boolean nameHasManufacturer = hasManufacturer
+                && name.toLowerCase(Locale.US).contains(manufacturer.toLowerCase(Locale.US));
+        if (hasManufacturer && !nameHasManufacturer) {
+            builder.append(manufacturer).append(' ');
+        }
+        if (!name.isEmpty()) {
+            builder.append(name);
+        }
+        return builder.toString().trim();
+    }
+
     private void applyVehicleDelay(long delayMs) {
         long safe = Math.max(0L, Math.min(VehicleState.MAX_VIDEO_DELAY_MS, delayMs));
         if (safe == vehicleDelayMs) {
@@ -568,6 +685,9 @@ public final class MirrorScreen extends Screen
 
     private void startVehicleIdentityLookup() {
         if (destroyed || vehicleIdentityResolved || vehicleIdentityChecking) {
+            return;
+        }
+        if (vehicleKey.startsWith("manual:")) {
             return;
         }
         final IVirtualDisplayService service = ShizukuManager.get().getService();
@@ -614,19 +734,28 @@ public final class MirrorScreen extends Screen
             return false;
         }
         vehicleIdentityResolved = true;
-        String nextKey = "bt:" + address;
-        String nextLabel = name.isEmpty() ? "Bluetooth car" : name;
-        if (!nextKey.equals(vehicleKey) || !nextLabel.equals(vehicleLabel)) {
-            vehicleKey = nextKey;
-            vehicleLabel = nextLabel;
-            VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
-            applyVehicleDelay(VehicleState.getDelay(getCarContext(), vehicleKey));
+        bluetoothLabel = name;
+        if (vehicleKey.startsWith("manual:")) {
+            return true;
         }
+        String nextKey = "bt:" + address;
+        if (nextKey.equals(vehicleKey)) {
+            String autoLabel = chooseAutoLabel();
+            if (!autoLabel.equals(vehicleLabel)) {
+                vehicleLabel = autoLabel;
+                VehicleState.update(getCarContext(), this, vehicleKey, vehicleLabel);
+            }
+            return true;
+        }
+        updateVehicleIdentity(nextKey, chooseAutoLabel());
         return true;
     }
 
     private void scheduleVehicleLookupRetry() {
         if (destroyed || vehicleIdentityResolved || vehicleLookupScheduled) {
+            return;
+        }
+        if (vehicleKey.startsWith("manual:")) {
             return;
         }
         if (vehicleLookupAttempts >= 10) {

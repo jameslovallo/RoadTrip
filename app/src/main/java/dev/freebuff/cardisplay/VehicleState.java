@@ -6,9 +6,12 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -21,6 +24,8 @@ public final class VehicleState {
 
     private static final String PREFS_NAME = "roadtrip_vehicles";
     private static final String KEY_DELAY_PREFIX = "delay_ms_";
+    private static final String KEY_NAME_PREFIX = "name_";
+    private static final String KEY_MANUAL_VEHICLES = "manual_vehicles";
 
     public interface Listener {
         void onVehiclesChanged();
@@ -30,10 +35,24 @@ public final class VehicleState {
         public final String vehicleKey;
         public final String label;
         public final long delayMs;
+        public final boolean pending;
 
-        ActiveVehicle(String vehicleKey, String label, long delayMs) {
+        ActiveVehicle(String vehicleKey, String label, long delayMs, boolean pending) {
             this.vehicleKey = vehicleKey;
             this.label = label;
+            this.delayMs = delayMs;
+            this.pending = pending;
+        }
+    }
+
+    public static final class SavedVehicle {
+        public final String vehicleKey;
+        public final String name;
+        public final long delayMs;
+
+        SavedVehicle(String vehicleKey, String name, long delayMs) {
+            this.vehicleKey = vehicleKey;
+            this.name = name;
             this.delayMs = delayMs;
         }
     }
@@ -100,6 +119,14 @@ public final class VehicleState {
         }
     }
 
+    /** Returns the current settings key for an active session, or null. */
+    public static String getActiveKey(Object owner) {
+        synchronized (LOCK) {
+            Entry entry = ACTIVE.get(owner);
+            return entry != null ? entry.vehicleKey : null;
+        }
+    }
+
     public static List<ActiveVehicle> snapshot(Context context) {
         init(context);
         List<Entry> entries;
@@ -108,15 +135,109 @@ public final class VehicleState {
         }
         List<ActiveVehicle> result = new ArrayList<>(entries.size());
         for (Entry entry : entries) {
-            result.add(new ActiveVehicle(entry.vehicleKey, entry.label,
-                    getDelay(context, entry.vehicleKey)));
+            String customName = getCustomName(context, entry.vehicleKey);
+            String label = customName.isEmpty() ? entry.label : customName;
+            boolean pending = entry.vehicleKey.startsWith("pending:");
+            result.add(new ActiveVehicle(entry.vehicleKey, label,
+                    getDelay(context, entry.vehicleKey), pending));
         }
         return result;
     }
 
-    public static long getDelay(Context context, String vehicleKey) {
+    public static String getCustomName(Context context, String vehicleKey) {
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return "";
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String name = prefs.getString(KEY_NAME_PREFIX + vehicleKey, "");
+        return name == null ? "" : name;
+    }
+
+    /** Saves a custom name for a vehicle. An empty name removes the custom name. */
+    public static void setCustomName(Context context, String vehicleKey, String name) {
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        String safe = name == null ? "" : name.trim();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (safe.isEmpty()) {
+            editor.remove(KEY_NAME_PREFIX + vehicleKey);
+        } else {
+            editor.putString(KEY_NAME_PREFIX + vehicleKey, safe);
+        }
+        editor.apply();
+        notifyListeners();
+    }
+
+    /**
+     * Turns an unnamed connection into a saved manual vehicle. The delay and the new name
+     * are stored under a new manual key. Returns the new key.
+     */
+    public static String saveManualVehicle(Context context, String oldKey, String name) {
         init(context);
-        Context ctx = context != null ? context.getApplicationContext() : appContext;
+        Context ctx = resolveContext(context);
+        if (ctx == null) {
+            return oldKey;
+        }
+        String safe = name == null ? "" : name.trim();
+        if (safe.isEmpty()) {
+            return oldKey;
+        }
+        String newKey = "manual:" + UUID.randomUUID();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (oldKey != null && !oldKey.equals(newKey)) {
+            long delay = prefs.getLong(KEY_DELAY_PREFIX + oldKey, 0L);
+            if (delay > 0L) {
+                editor.putLong(KEY_DELAY_PREFIX + newKey, clampDelay(delay));
+            }
+        }
+        editor.putString(KEY_NAME_PREFIX + newKey, safe);
+        Set<String> manual = readManualKeys(prefs);
+        manual.add(newKey);
+        editor.putStringSet(KEY_MANUAL_VEHICLES, manual);
+        editor.apply();
+        rekeyActiveEntries(oldKey, newKey);
+        notifyListeners();
+        return newKey;
+    }
+
+    /** Assigns an unnamed connection to a saved manual vehicle. */
+    public static void useSavedVehicle(Context context, String oldKey, String savedKey) {
+        init(context);
+        if (savedKey == null || savedKey.isEmpty()) {
+            return;
+        }
+        if (rekeyActiveEntries(oldKey, savedKey)) {
+            notifyListeners();
+        }
+    }
+
+    public static List<SavedVehicle> listManualVehicles(Context context) {
+        init(context);
+        Context ctx = resolveContext(context);
+        List<SavedVehicle> result = new ArrayList<>();
+        if (ctx == null) {
+            return result;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        for (String key : readManualKeys(prefs)) {
+            String name = prefs.getString(KEY_NAME_PREFIX + key, "");
+            if (name == null || name.trim().isEmpty()) {
+                continue;
+            }
+            result.add(new SavedVehicle(key, name,
+                    clampDelay(prefs.getLong(KEY_DELAY_PREFIX + key, 0L))));
+        }
+        result.sort((first, second) -> first.name.compareToIgnoreCase(second.name));
+        return result;
+    }
+
+    public static long getDelay(Context context, String vehicleKey) {
+        Context ctx = resolveContext(context);
         if (ctx == null) {
             return 0L;
         }
@@ -125,8 +246,7 @@ public final class VehicleState {
     }
 
     public static void setDelay(Context context, String vehicleKey, long delayMs) {
-        init(context);
-        Context ctx = context != null ? context.getApplicationContext() : appContext;
+        Context ctx = resolveContext(context);
         if (ctx == null) {
             return;
         }
@@ -144,6 +264,47 @@ public final class VehicleState {
 
     public static void removeListener(Listener listener) {
         LISTENERS.remove(listener);
+    }
+
+    private static Context resolveContext(Context context) {
+        init(context);
+        Context ctx = context != null ? context.getApplicationContext() : appContext;
+        if (ctx == null) {
+            synchronized (LOCK) {
+                ctx = appContext;
+            }
+        }
+        return ctx;
+    }
+
+    private static Set<String> readManualKeys(SharedPreferences prefs) {
+        Set<String> stored = prefs.getStringSet(KEY_MANUAL_VEHICLES, null);
+        Set<String> copy = new HashSet<>();
+        if (stored != null) {
+            for (String key : stored) {
+                if (key != null) {
+                    copy.add(key);
+                }
+            }
+        }
+        return copy;
+    }
+
+    private static boolean rekeyActiveEntries(String oldKey, String newKey) {
+        if (oldKey == null || newKey == null || oldKey.equals(newKey)) {
+            return false;
+        }
+        boolean changed = false;
+        synchronized (LOCK) {
+            for (Map.Entry<Object, Entry> item : ACTIVE.entrySet()) {
+                Entry entry = item.getValue();
+                if (entry != null && entry.vehicleKey.equals(oldKey)) {
+                    item.setValue(new Entry(newKey, entry.label));
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     private static void notifyListeners() {

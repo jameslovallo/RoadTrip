@@ -56,6 +56,8 @@ internal fun RoadTripScreen(
     onLaunch: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onSetVehicleDelay: (String, Long) -> Unit,
+    onSetVehicleName: (String, String) -> Unit,
+    onUseSavedVehicle: (String, String) -> Unit,
     onExitTrackpad: () -> Unit,
     onAndroidBack: () -> Unit,
     onTrackpadMove: (Float, Float) -> Unit,
@@ -113,6 +115,8 @@ internal fun RoadTripScreen(
                 vehicles = vehicles,
                 onBack = { showVehicles = false },
                 onSetDelay = onSetVehicleDelay,
+                onSetName = onSetVehicleName,
+                onUseSavedVehicle = onUseSavedVehicle,
                 modifier = Modifier.fillMaxSize(),
             )
         }
